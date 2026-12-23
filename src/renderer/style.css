@@ -28,3 +28,10 @@ textarea { resize: vertical; width: 100%; min-height: 80px; max-height: 220px; p
 textarea:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
 .controls { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+#policy-panel { padding: 10px 20px; max-height: 280px; overflow: auto; border-bottom: 1px solid #aaa; }
+#policy-form label { display: block; margin: 6px 0; }
+#policy-form textarea { display: block; width: 100%; box-sizing: border-box; }
+.permission { border: 2px solid #a76b22; padding: 12px; margin: 12px 0; }
+.permission pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.permission button { margin: 8px 8px 0 0; }

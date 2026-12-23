@@ -17,6 +17,12 @@ function isAction(value: unknown): value is Action {
   const a = value as Record<string, unknown>;
   if (a.type === 'addProject') return typeof a.path === 'string';
   if (typeof a.projectId !== 'string') return false;
+  if (a.type === 'answerPermission') return typeof a.requestId === 'string' && typeof a.allow === 'boolean';
+  if (a.type === 'confirmPolicy') {
+    const policy = a.policy as Record<string, unknown> | undefined;
+    const confirmed = a.confirmed as Record<string, unknown> | undefined;
+    return !!policy && !!confirmed && ['paid', 'services', 'secrets'].every(k => Array.isArray(policy[k]) && (policy[k] as unknown[]).every(v => typeof v === 'string') && typeof confirmed[k] === 'boolean');
+  }
   return a.type === 'selectProject' || a.type === 'stop' || (a.type === 'say' && typeof a.text === 'string');
 }
 function openWindow() {

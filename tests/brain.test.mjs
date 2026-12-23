@@ -72,7 +72,8 @@ test('재시작 후 프로젝트·대화·Claude 대화 번호 복구 및 resume
   const before = f.brain.getState(); const fake = createFakeRunner(); const reboot = f.make(fake.runner);
   assert.deepEqual(reboot.getState(), before);
   reboot.act({ type: 'say', projectId: id, text: '이어서' });
-  assert.deepEqual(fake.calls[0].input, { projectPath: f.a, prompt: '이어서', sessionId: 'conversation-1' });
+  const { projectPath, prompt, sessionId, role } = fake.calls[0].input;
+  assert.deepEqual({ projectPath, prompt, sessionId, role }, { projectPath: f.a, prompt: '이어서', sessionId: 'conversation-1', role: 'leader' });
 });
 test('죽을 때 진행 중이던 답은 중단됨으로 저장하고 글과 대화 번호를 유지', t => {
   const f = fixture(t); const id = f.add(f.a); f.say(id);

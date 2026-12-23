@@ -7,6 +7,7 @@ const send = document.querySelector('#send');
 const stop = document.querySelector('#stop');
 let state;
 let composing = false;
+let policyProject;
 // shortcut: <사용자 미확인> 프로젝트별 보내기 전 초안은 앱을 켠 동안만 보관한다.
 const drafts = new Map();
 function element(tag, text, className) {
@@ -32,6 +33,17 @@ function render(next) {
   }
   const project = state.projects.find(p => p.id === state.selectedProjectId);
   document.querySelector('#title').textContent = project?.name ?? '프로젝트를 추가해 주세요';
+  const panel = document.querySelector('#policy-panel');
+  panel.hidden = !project;
+  if (project && policyProject !== project.id) {
+    policyProject = project.id; panel.open = !project.policy;
+    const form = document.querySelector('#policy-form');
+    for (const key of ['paid', 'services', 'secrets']) {
+      form.elements[key].value = (project.policy?.[key] ?? []).join('\n');
+      form.elements[`${key}-confirmed`].checked = !!project.policy;
+    }
+  }
+  document.querySelector('#policy-status').textContent = project?.policy ? '저장됨' : '개발은 목록 확인 뒤 시작됩니다.';
   const atBottom = conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight < 70;
   conversation.replaceChildren();
   if (!project?.replies.length) conversation.append(element('p', project ? '폴더의 파일에 대해 팀장에게 물어보세요.' : '왼쪽에서 폴더를 골라 프로젝트를 추가하세요.', 'empty'));
@@ -44,6 +56,20 @@ function render(next) {
     reply.append(element('small', r.reason ? `${status} · ${r.reason}` : status));
     conversation.append(user, reply);
   }
+  for (const request of project?.permissions ?? []) {
+    const card = element('article', '', 'permission');
+    card.append(element('strong', `${request.employee} · ${request.tool} 허락 요청`), element('p', request.reason), element('pre', request.command), element('small', `요청: ${request.requestedAt}`));
+    if (typeof request.input.description === 'string') card.append(element('p', request.input.description));
+    if (request.answer === 'pending') {
+      for (const [label, allow] of [['허락', true], ['거절', false]]) {
+        const button = element('button', label);
+        button.addEventListener('click', () => act({ type: 'answerPermission', projectId: project.id, requestId: request.id, allow }));
+        card.append(button);
+      }
+    } else card.append(element('p', `${{ allow: '허락함', deny: '거절함', invalid: '무효 · 실행하지 않음' }[request.answer]} · ${request.answeredAt}`));
+    conversation.append(card);
+  }
+  if (project?.developer) conversation.append(element('p', `개발 · ${{ running: '작업 중', waiting: '허락 기다림', done: '완료', failed: '실패' }[project.developer.status]}`));
   const running = !!project?.replies.some(r => r.status === 'running');
   message.disabled = !project || running; send.disabled = !project || running;
   stop.hidden = !running; send.hidden = running;
@@ -84,3 +110,14 @@ message.addEventListener('keydown', event => {
 stop.addEventListener('click', () => act({ type: 'stop', projectId: state.selectedProjectId }));
 api.subscribe(render);
 api.getState().then(render).catch(() => { error.textContent = '저장한 대화를 불러오지 못했습니다.'; });
+
+document.querySelector('#policy-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const policy = {}, confirmed = {};
+  for (const key of ['paid', 'services', 'secrets']) {
+    policy[key] = form.elements[key].value.split('\n').map(s => s.trim()).filter(Boolean);
+    confirmed[key] = form.elements[`${key}-confirmed`].checked;
+  }
+  await act({ type: 'confirmPolicy', projectId: state.selectedProjectId, policy, confirmed });
+});
