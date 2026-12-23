@@ -9,10 +9,12 @@ export function loginEnvironment(): NodeJS.ProcessEnv {
   if (!path) throw new Error('로그인 셸에서 PATH를 읽지 못했습니다. 터미널 설정을 확인한 뒤 다시 열어 주세요.');
   return { ...process.env, PATH: path };
 }
-export function findClaude(env: NodeJS.ProcessEnv): string | undefined {
+export const findClaude = (env: NodeJS.ProcessEnv) => findExecutable(env, 'claude');
+export const findCodex = (env: NodeJS.ProcessEnv) => findExecutable(env, 'codex');
+function findExecutable(env: NodeJS.ProcessEnv, name: string): string | undefined {
   for (const directory of (env.PATH ?? '').split(':')) {
     if (!isAbsolute(directory)) continue;
-    const file = join(directory, 'claude');
+    const file = join(directory, name);
     try { accessSync(file, constants.X_OK); if (statSync(file).isFile()) return file; } catch { /* 다음 PATH 항목 */ }
   }
 }

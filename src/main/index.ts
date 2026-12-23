@@ -3,9 +3,9 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { createBrain } from '../brain/index.js';
 import type { Action } from '../brain/index.js';
-import { createClaudeRunner } from '../runner/claude.js';
+import { createEmployeeRunner } from '../runner/index.js';
 import { createProcesses } from '../runner/processes.js';
-import { loginEnvironment, findClaude } from './environment.js';
+import { loginEnvironment, findClaude, findCodex } from './environment.js';
 
 let brain: ReturnType<typeof createBrain>;
 let processes: ReturnType<typeof createProcesses> | undefined;
@@ -48,7 +48,7 @@ else {
     try { env = loginEnvironment(); } catch (e) { environmentError = e instanceof Error ? e.message : '실행 환경을 읽지 못했습니다.'; }
     const runner = environmentError
       ? { start() { throw new Error(environmentError); } }
-      : createClaudeRunner({ executable: findClaude(env), env, processes });
+      : createEmployeeRunner({ claude: findClaude(env), codex: findCodex(env), env, processes });
     brain = createBrain({ dataDir, runner, now: () => new Date().toISOString() });
     brain.subscribe(state => { for (const win of BrowserWindow.getAllWindows()) win.webContents.send('office:state', state); });
     for (const channel of ['act', 'getState', 'pickFolder']) ipcMain.handle(`office:${channel}`, async (event, action: unknown) => {

@@ -55,8 +55,8 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
   }
   save();
 
-  function invalidate(p: Project) {
-    for (const request of p.permissions ?? []) if (request.answer === 'pending') {
+  function invalidate(p: Project, role?: Role) {
+    for (const request of p.permissions ?? []) if (request.answer === 'pending' && (!role || request.employee === employeeNames[role])) {
       request.answer = 'invalid'; request.answeredAt = now();
       const settle = waiting.get(request.id); waiting.delete(request.id);
       settle?.({ allowed: false, reason: '작업이 중단되어 허락 요청이 무효가 되었습니다.' });
@@ -66,7 +66,11 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
     const inspect = (tool: string, input: Record<string, unknown>) => r.status === 'running' && isActive()
       ? inspectTool(p.path, tool, input, role, p.policy)
       : { decision: { allowed: false, reason: '끝나거나 중단된 작업입니다.' } };
-    return { inspect, authorize: async (tool: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult> => {
+    return { inspect, denied(tool: string, input: Record<string, unknown>, reason: string) {
+      if (r.status !== 'running' || !isActive()) return;
+      (p.permissions ??= []).push({ id: randomUUID(), replyId: r.id, employee: employeeNames[role], tool, input: structuredClone(input), command: typeof input.command === 'string' ? input.command : JSON.stringify(input), reason, requestedAt: now(), answeredAt: now(), answer: 'deny' });
+      publish();
+    }, authorize: async (tool: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult> => {
       if (r.status !== 'running' || signal?.aborted) return { allowed: false, reason: '중단된 작업입니다.' };
       const { decision } = inspect(tool, input);
       if (decision.allowed || decision.mode !== 'ask') return decision;
@@ -162,7 +166,7 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
     if (!action.text.trim()) return { ok: false, reason: '보낼 말을 적어 주세요.' };
     const r: Reply = { id: randomUUID(), prompt: action.text.trim(), text: '', activity: '답변 준비 중', status: 'running', createdAt: now() };
     p.replies.push(r); publish();
-    const flow = createFlow({ p, r, runner, snapshots, access: (role, active) => access(p, r, role, active), publish, invalidate: () => invalidate(p), complete: () => { flows.delete(p.id); } });
+    const flow = createFlow({ p, r, runner, snapshots, access: (role, active) => access(p, r, role, active), publish, invalidate: role => invalidate(p, role), complete: () => { flows.delete(p.id); } });
     flows.set(p.id, flow); flow.start();
     return { ok: true };
   }

@@ -127,9 +127,8 @@ test('#17 중단: 실행 직원·허락 대기·남은 작업을 모두 막고 �
   call.emit({ type: 'done' }); await new Promise(resolve => setImmediate(resolve)); assert.equal(f.fake.calls.length, 2);
 });
 
-test('#17 직원 형식: 조사·검토는 #18 까닭으로 거절하고 잘못된 계획과 중복 계획도 거절한다', async t => {
+test('#17 직원 형식: 잘못된 계획과 중복 계획을 거절한다', async t => {
   const f = await fixture(t);
-  for (const employee of ['researcher', 'reviewer']) assert.match(f.leader.input.plan([{ ...dev(), employee, modifiesCode: false }]), /#18/);
   for (const value of [[], [null], [{ ...dev(), employee: 'unknown' }], [{ ...tester, modifiesCode: true }], [{ ...dev(), employee: 'leader' }]]) assert.doesNotMatch(f.leader.input.plan(value), /계획을 받았/);
   assert.equal(f.reply().tasks, undefined); assert.match(f.leader.input.plan([tester]), /계획을 받았/); assert.match(f.leader.input.plan([dev()]), /이미 계획/);
 });
@@ -183,4 +182,69 @@ test('#17: 계획에 수정이 없다고 적었어도 개발이 파일을 고치
   const next = await f.done(developer, true, ['참고: 경고가 하나 나옴']);
   assert.equal(next.input.role, 'tester'); assert.equal(f.reply().tasks[0].status, 'done');
   await f.finishReporter(await f.done(next));
+});
+
+const researcher = { employee: 'researcher', title: '조사', prompt: '필요한 내용을 찾아 짧게 요약', modifiesCode: false };
+const reviewer = { employee: 'reviewer', title: '검토', prompt: '수정 결과 검토', modifiesCode: false };
+test('#18 조사 요약: 다음 개발의 지시에 짧은 보고를 전달한다', async t => {
+  const f = await fixture(t); const call = await f.plan([researcher, dev()]);
+  call.input.report({ passed: true, summary: '설정 파일의 경계값을 확인할 것', problems: [] }); call.emit({ type: 'done' });
+  await waitFor(() => f.fake.calls.length === 3);
+  assert.equal(f.fake.calls.at(-1).input.role, 'developer'); assert.match(f.fake.calls.at(-1).input.prompt, /설정 파일의 경계값/);
+});
+test('#18 동시 실행: 잇달아 있는 조사·검토·테스트는 함께 읽고 개발과는 겹치지 않는다', async t => {
+  const f = await fixture(t); const seen = []; f.brain.subscribe(s => seen.push(s));
+  await f.plan([researcher, reviewer, tester, dev()]); await waitFor(() => f.fake.calls.length === 4);
+  assert.deepEqual(f.fake.calls.slice(1).map(c => c.input.role), ['researcher', 'reviewer', 'tester']);
+  assert.ok(f.reply().tasks.slice(0, 3).every(t => t.status === 'running'));
+  for (const call of f.fake.calls.slice(1)) {
+    if (call.input.role === 'tester') await call.use('Bash', { command: 'node --test' });
+    call.input.report({ passed: true, summary: '완료', problems: [] }); call.emit({ type: 'done' });
+  }
+  await waitFor(() => f.fake.calls.length === 5); assert.equal(f.fake.calls.at(-1).input.role, 'developer');
+  assert.ok(f.reply().tasks.slice(0, 3).every(t => t.status === 'done'));
+  assert.ok(seen.some(s => s.projects[0].employees.researcher.status === 'running' && s.projects[0].employees.reviewer.status === 'running'));
+});
+test('#18 같은 직원: 조사 두 건은 차례로 실행하고 한 직원에게 일을 겹쳐 맡기지 않는다', async t => {
+  const f = await fixture(t); const call = await f.plan([researcher, researcher]); assert.equal(f.fake.calls.length, 2);
+  await f.done(call); assert.equal(f.fake.calls.at(-1).input.role, 'researcher');
+});
+test('#18 중단: 동시에 읽는 직원을 모두 정리하고 늦은 보고를 거절한다', async t => {
+  const f = await fixture(t); await f.plan([researcher, reviewer, dev()]); await waitFor(() => f.fake.calls.length === 3);
+  const readers = f.fake.calls.slice(1); f.act({ type: 'stop' });
+  for (const call of readers) { assert.equal(call.stopped, true); assert.match(call.input.report({ passed: true, summary: '늦은 결과', problems: [] }), /중단/); }
+  assert.equal(f.fake.calls.length, 3);
+});
+async function reportCall(call, passed = true, problems = []) {
+  if (call.input.role === 'tester') await call.use('Bash', { command: 'node --test' });
+  call.input.report({ passed, summary: passed ? '완료' : '문제 발견', problems }); call.emit({ type: 'done' });
+}
+async function batchAfter(f, from) {
+  await waitFor(() => f.fake.calls.length >= from + 2);
+  return f.fake.calls.slice(from, from + 2);
+}
+test('#18 검토 문제: 통과라고 해도 문제 목록이 있으면 개발에게 돌려보내고 시험·검토를 다시 한다', async t => {
+  const f = await fixture(t); const first = await f.plan([dev(), reviewer]);
+  await reportCall(first); const readers = await batchAfter(f, 2);
+  await reportCall(readers.find(c => c.input.role === 'tester'));
+  await reportCall(readers.find(c => c.input.role === 'reviewer'), true, ['검토에서 찾은 문제']);
+  await waitFor(() => f.fake.calls.length === 5); const fix = f.fake.calls[4];
+  assert.equal(fix.input.role, 'developer'); assert.match(fix.input.prompt, /검토에서 찾은 문제/);
+  await reportCall(fix); const checks = await batchAfter(f, 5);
+  assert.deepEqual(checks.map(c => c.input.role).sort(), ['reviewer', 'tester']);
+  for (const call of checks) await reportCall(call);
+  await waitFor(() => f.fake.calls.at(-1).input.role === 'leader'); await f.finishReporter();
+});
+test('#18 다시 고치기: 테스트와 검토의 문제를 합쳐 지시 하나에서 두 번 뒤 멈춘다', async t => {
+  const f = await fixture(t); const first = await f.plan([dev(), tester, reviewer]); await reportCall(first);
+  for (let round = 0; round < 3; round++) {
+    const from = 2 + round * 3; const readers = await batchAfter(f, from);
+    const failing = round === 0 ? 'tester' : 'reviewer';
+    for (const call of readers) await reportCall(call, call.input.role !== failing, call.input.role === failing ? [`문제 ${round}`] : []);
+    await waitFor(() => f.fake.calls.length > from + 2);
+    const next = f.fake.calls[from + 2];
+    if (round < 2) { assert.equal(next.input.role, 'developer'); assert.match(next.input.prompt, new RegExp(`문제 ${round}`)); await reportCall(next); }
+    else assert.equal(next.input.role, 'leader');
+  }
+  assert.match(f.reply().flowNotice, /2번/); assert.equal(f.fake.calls.filter(c => c.input.role === 'developer').length, 3); await f.finishReporter();
 });

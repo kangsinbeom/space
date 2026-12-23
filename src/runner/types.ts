@@ -17,6 +17,7 @@ export type Start = {
   authorize?(tool: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult>;
   plan?(tasks: PlannedTask[]): string;
   report?(report: Report): string;
+  denied?(tool: string, input: Record<string, unknown>, reason: string): void;
 };
 export type Running = { stop(): void };
 export type Runner = { start(input: Start, emit: (event: Progress) => void): Running };

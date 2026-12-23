@@ -13,12 +13,12 @@ export const idleEmployees = (): Employees => Object.fromEntries(Object.keys(emp
 
 export function createFlow({ p, r, runner, snapshots, access, publish, invalidate, complete }: {
   p: Project; r: Reply; runner: Runner; snapshots: ReturnType<typeof createSnapshots>;
-  access(role: Role, active: () => boolean): Pick<Start, 'inspect' | 'authorize'>;
-  publish(): void; invalidate(): void; complete(): void;
+  access(role: Role, active: () => boolean): Pick<Start, 'inspect' | 'authorize' | 'denied'>;
+  publish(): void; invalidate(role?: Role): void; complete(): void;
 }) {
   let handle: Running | undefined, saved: SavedSnapshot | undefined;
   let cancelled = false, planning = true, leaderActive = false, saving = false, finished = false;
-  let settleWorker: (() => void) | undefined;
+  const workers = new Set<() => void>();
   let repairs = 0, leaderTurn = 0;
   p.employees = idleEmployees();
   const employees = p.employees;
@@ -32,7 +32,6 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
     if (!Array.isArray(values) || !values.length) return '작업을 하나 이상 적어 주세요.';
     for (const value of values) {
       if (!value || !Object.hasOwn(employeeNames, value.employee) || typeof value.title !== 'string' || !value.title.trim() || typeof value.prompt !== 'string' || !value.prompt.trim() || typeof value.modifiesCode !== 'boolean') return '직원, 제목, 시킬 내용, 코드 수정 여부를 확인해 주세요.';
-      if (value.employee === 'researcher' || value.employee === 'reviewer') return `${employeeNames[value.employee]} 직원은 #18 구현 뒤 맡길 수 있습니다.`;
       if (value.employee === 'leader') return '팀장은 작업을 맡는 대신 계획과 최종 보고를 담당합니다.';
       if (value.employee !== 'developer' && value.modifiesCode) return '파일 수정은 개발 직원만 맡을 수 있습니다.';
     }
@@ -73,12 +72,13 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
     if (!active()) return { passed: false, summary: '사용자가 중단했습니다.', problems: [] };
     let report: Report | undefined, ranProgram = false;
     const result = await new Promise<Report>(resolve => {
-      let ended = false;
+      let ended = false, workerHandle: Running | undefined;
       const end = (reason?: string) => {
-        if (ended) return; ended = true; handle?.stop(); invalidate();
+        if (ended) return; ended = true; workerHandle?.stop(); workers.delete(cancel); invalidate(t.employee);
         resolve(reason ? { passed: false, summary: reason, problems: [reason] } : report ?? { passed: false, summary: 'report 보고 없이 끝났습니다.', problems: ['직원 결과 보고가 없습니다.'] });
       };
-      settleWorker = () => end('사용자가 중단했습니다.');
+      const cancel = () => end('사용자가 중단했습니다.');
+      workers.add(cancel);
       const permissions = access(t.employee, () => !ended && active());
       try {
         const started = runner.start({ projectPath: p.path, prompt: `${t.prompt}\n\n앞선 작업 결과:\n${JSON.stringify((r.tasks ?? []).filter(other => other.report).map(other => ({ title: other.title, report: other.report })))}`, role: t.employee, model: t.model, policy: structuredClone(p.policy!), ...permissions,
@@ -111,11 +111,10 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
           else if (event.type === 'failed') end(event.reason);
           else publish();
         });
-        handle = started;
-        if (!active()) started.stop();
+        workerHandle = started;
+        if (ended || !active()) started.stop();
       } catch (e) { end(e instanceof Error ? e.message : String(e)); }
     });
-    settleWorker = undefined;
     if (t.employee === 'tester') {
       if (!ranProgram) { result.passed = false; result.problems.push('프로그램을 직접 실행한 기록이 없습니다.'); }
       try {
@@ -124,7 +123,7 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
       } catch (e) { result.passed = false; result.problems.push(`시험 뒤 원본 상태 확인 실패: ${String(e)}`); }
     }
     // 개발의 문제 목록은 참고 사항일 수 있으나, 테스트가 찾은 문제는 통과로 치지 않는다.
-    if (t.employee === 'tester' && result.problems.length) result.passed = false;
+    if (['tester', 'reviewer'].includes(t.employee) && result.problems.length) result.passed = false;
     t.report = result; t.status = result.passed ? 'done' : 'failed'; employees[t.employee].status = t.status;
     publish(); return result;
   }
@@ -135,18 +134,30 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
       saved = result.saved; (r.snapshots ??= []).push(saved); r.snapshotExcluded = result.excluded; publish();
       if (!active()) return;
       for (let index = 0; index < r.tasks!.length && active(); index++) {
-        const t = r.tasks![index];
-        const result = await worker(t);
+        const batch = [r.tasks![index]];
+        const readOnly = (t: Task) => ['researcher', 'tester', 'reviewer'].includes(t.employee);
+        if (readOnly(batch[0])) {
+          for (const next of r.tasks!.slice(index + 1)) {
+            if (!readOnly(next) || batch.some(t => t.employee === next.employee)) break;
+            batch.push(next);
+          }
+        }
+        const results = await Promise.all(batch.map(worker));
         if (!active()) break;
-        if (result.passed) continue;
-        const developer = r.tasks!.slice(0, index).findLast(t => t.employee === 'developer' && t.modifiesCode);
-        if (t.employee === 'tester' && developer && repairs < repairLimit) {
+        index += batch.length - 1;
+        const failures = batch.map((t, i) => ({ t, result: results[i] })).filter(({ result }) => !result.passed);
+        if (!failures.length) continue;
+        const developer = r.tasks!.slice(0, index + 1 - batch.length).findLast(t => t.employee === 'developer' && t.modifiesCode);
+        if (failures.every(({ t }) => ['tester', 'reviewer'].includes(t.employee)) && developer && repairs < repairLimit) {
           repairs++;
-          const fix = task({ employee: 'developer', title: `문제 고치기 ${repairs}`, prompt: `${developer.prompt}\n\n테스트가 찾은 문제를 고치세요:\n${result.summary}\n${result.problems.join('\n')}`, modifiesCode: true });
-          const retest = task({ employee: 'tester', title: '다시 시험', prompt: t.prompt, modifiesCode: false });
-          r.tasks!.splice(index + 1, 0, fix, retest); employees.developer.status = 'queued'; employees.tester.status = 'queued'; publish();
+          const fix = task({ employee: 'developer', title: `문제 고치기 ${repairs}`, prompt: `${developer.prompt}\n\n테스트·검토가 찾은 문제를 고치세요:\n${failures.map(({ result }) => [result.summary, ...result.problems].join('\n')).join('\n')}`, modifiesCode: true });
+          const checks = [task({ employee: 'tester', title: '다시 시험', prompt: '수정한 결과를 프로그램으로 직접 실행해 다시 시험하세요.', modifiesCode: false }),
+            ...batch.filter(t => t.employee === 'reviewer').map(t => task({ employee: 'reviewer', title: '다시 검토', prompt: t.prompt, modifiesCode: false }))];
+          r.tasks!.splice(index + 1, 0, fix, ...checks); employees.developer.status = 'queued';
+          for (const check of checks) employees[check.employee].status = 'queued';
+          publish();
         } else {
-          r.flowNotice = t.employee === 'tester' && repairs >= repairLimit
+          r.flowNotice = failures.every(({ t }) => ['tester', 'reviewer'].includes(t.employee)) && repairs >= repairLimit
             ? `다시 고치기 ${repairLimit}번 뒤에도 해결하지 못해 멈췄습니다. 선택지: 범위를 줄여 다시 지시하거나, 사용자가 직접 확인하거나, 지시 전으로 되돌릴 수 있습니다.`
             : '작업이 실패해 남은 작업을 멈췄습니다. 실패 원인을 확인해 다시 지시하거나 지시 전으로 되돌릴 수 있습니다.';
           for (const remaining of r.tasks!.slice(index + 1)) remaining.status = 'failed';
@@ -190,7 +201,7 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
   return {
     start() { startLeader(r.prompt); },
     stop() {
-      cancelled = true; leaderActive = false; handle?.stop(); settleWorker?.();
+      cancelled = true; leaderActive = false; handle?.stop(); for (const cancel of [...workers]) cancel();
       for (const employee of Object.values(employees)) if (['queued', 'running', 'waiting'].includes(employee.status)) employee.status = 'failed';
       for (const t of r.tasks ?? []) if (['queued', 'running', 'waiting'].includes(t.status)) t.status = 'failed';
       if (!saving) void finish();

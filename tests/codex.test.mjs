@@ -1,0 +1,77 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, readFile, rm, writeFile, realpath } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createBrain } from '../dist/brain/index.js';
+import { createCodexRunner } from '../dist/runner/codex.js';
+import { createProcesses } from '../dist/runner/processes.js';
+import { createFakeRunner } from '../dist/runner/fake.js';
+import { waitFor, waitIdle } from './work-helpers.mjs';
+
+async function fixture(t, mode = '', executable = 'fake') {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'space-codex-')));
+  const projectPath = join(root, 'project'); await mkdir(projectPath); await writeFile(join(projectPath, 'source.txt'), 'source');
+  const dataDir = join(root, 'data'), log = join(root, 'rpc.jsonl');
+  const processes = createProcesses(dataDir);
+  // 실행 파일도 임시 폴더에만 만들며 실제 연결과 같은 stdio로 붙는다.
+  const fakeBin = join(root, 'codex');
+  await writeFile(fakeBin, `#!${process.execPath}\nimport ${JSON.stringify(resolve('tests/fixtures/codex-server.mjs'))};\n`, { mode: 0o755 });
+  const codex = createCodexRunner({ executable: executable === 'fake' ? fakeBin : executable, env: { ...process.env, SPACE_FAKE_MODE: mode, SPACE_FAKE_LOG: log }, processes });
+  const fake = createFakeRunner();
+  const runner = { start(input, emit) { return ['researcher', 'reviewer'].includes(input.role) ? codex.start(input, emit) : fake.runner.start(input, emit); } };
+  const brain = createBrain({ dataDir, runner, now: () => '2026-12-23T00:00:00Z' });
+  brain.act({ type: 'addProject', path: projectPath }); const projectId = brain.getState().selectedProjectId;
+  const act = value => brain.act({ projectId, ...value });
+  act({ type: 'confirmPolicy', policy: { paid: [], services: [], secrets: ['private.json', 'secrets/'] }, confirmed: { paid: true, services: true, secrets: true } });
+  t.after(async () => { act({ type: 'stop' }); await waitIdle(brain, projectId); processes.close(); await rm(root, { recursive: true, force: true }); });
+  const state = () => brain.getState().projects[0];
+  const reply = () => state().replies.at(-1);
+  const messages = async () => { try { return (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse); } catch { return []; } };
+  const start = (role = 'researcher') => { act({ type: 'say', text: '조사해 주세요' }); const leader = fake.calls[0]; assert.match(leader.input.plan([{ employee: role, title: '읽기 작업', prompt: '읽고 보고하세요', modifiesCode: false }]), /계획을 받았/); leader.emit({ type: 'done' }); };
+  return { act, state, reply, messages, fake, start, projectPath, dataDir, brain };
+}
+
+test('#18 연결·요약: stdio 초기화, 전용 프로필·default_permissions·never·user·출력 형식 지정, 기본 모델 유지', async t => {
+  const f = await fixture(t); f.start(); await waitFor(() => f.fake.calls.length === 2);
+  assert.equal(f.reply().tasks[0].report.summary, '다음 직원에게 넘길 짧은 조사 요약');
+  const messages = await f.messages(), args = messages[0].args.join(' ');
+  assert.match(args, /default_permissions="space-read"/); assert.match(args, /network=\{enabled=false\}/); assert.match(args, /:minimal/);
+  for (const pattern of ['.[eE][nN][vV]', '*.[pP][eE][mM]', '[pP][rR][iI][vV][aA][tT][eE].[jJ][sS][oO][nN]']) assert.ok(args.includes(pattern), pattern);
+  assert.ok(args.includes(f.projectPath)); assert.ok(!args.includes(':read-only')); assert.ok(!args.includes('="write"'));
+  assert.deepEqual(messages.filter(m => m.method).map(m => m.method), ['initialize', 'initialized', 'account/read', 'thread/start', 'turn/start']);
+  const thread = messages.find(m => m.method === 'thread/start').params;
+  assert.equal(thread.permissions, 'space-read'); assert.equal(thread.approvalPolicy, 'never'); assert.equal(thread.approvalsReviewer, 'user'); assert.equal(thread.model, undefined); assert.equal(thread.sandbox, undefined);
+  assert.deepEqual(messages.find(m => m.method === 'turn/start').params.outputSchema.required, ['passed', 'summary', 'problems']);
+  assert.match(f.fake.calls.at(-1).input.prompt, /짧은 조사 요약/);
+});
+for (const mode of ['profile', 'approval', 'reviewer', 'extends', 'logged-out']) test(`#18 시작 차단: ${mode}이면 모델 호출 없이 실패 보고`, async t => {
+  const f = await fixture(t, mode); f.start(); await waitFor(() => f.fake.calls.length === 2);
+  assert.equal(f.reply().tasks[0].report.passed, false);
+  assert.equal((await f.messages()).some(m => m.method === 'turn/start'), false);
+  assert.match(f.reply().tasks[0].report.summary, mode === 'logged-out' ? /Codex에 로그인/ : /설정이 요청과 달라/);
+});
+for (const mode of ['invalid', 'problems', 'turn-failed', 'disconnect']) test(`#18 결과 검사: ${mode}는 통과로 치지 않는다`, async t => {
+  const f = await fixture(t, mode); f.start('reviewer'); await waitFor(() => f.fake.calls.length === 2);
+  assert.equal(f.reply().tasks[0].report.passed, false);
+});
+test('#18 허락: 명령·패치·추가 권한·모르는 요청 모두 거절하고 화면 이력에 남긴다', async t => {
+  const f = await fixture(t, 'requests'); f.start();
+  await waitFor(() => f.fake.calls.length === 2);
+  assert.equal(f.state().permissions.length, 4); assert.ok(f.state().permissions.every(p => p.answer === 'deny' && p.employee === '조사'));
+  assert.equal(f.act({ type: 'answerPermission', requestId: f.state().permissions[0].id, allow: true }).ok, false);
+  const responses = (await f.messages()).filter(m => m.id >= 100);
+  assert.deepEqual(responses.map(m => m.result ?? m.error.code), [{ decision: 'decline' }, { decision: 'decline' }, { permissions: {}, scope: 'turn' }, -32601]);
+});
+test('#18 중단: 실행 중인 app-server를 정리하고 늦은 이벤트를 받지 않는다', async t => {
+  const f = await fixture(t, 'hang'); f.start(); await waitFor(async () => (await f.messages()).some(m => m.method === 'turn/start'));
+  f.act({ type: 'stop' });
+  assert.equal(f.reply().status, 'stopped'); assert.equal(f.fake.calls.length, 1);
+  const pid = (await f.messages())[0].pid;
+  await waitFor(() => { try { process.kill(pid, 0); return false; } catch (e) { return e.code === 'ESRCH'; } });
+  assert.deepEqual(JSON.parse(await readFile(join(f.dataDir, 'processes.json'), 'utf8')), []);
+});
+test('#18 설치 안내: codex 실행 파일이 없으면 쉬운 말로 알린다', async t => {
+  const f = await fixture(t, '', '/no-such-space-codex'); f.start(); await waitFor(() => f.fake.calls.length === 2);
+  assert.match(f.reply().tasks[0].report.summary, /codex를 찾지 못했습니다/);
+});
