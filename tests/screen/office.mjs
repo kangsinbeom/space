@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 const shots=${JSON.stringify(shots)}, page=${JSON.stringify(resolve('src/renderer/index.html'))};
 app.setPath('userData',${JSON.stringify(join(root, 'data'))});
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');app.commandLine.appendSwitch('disable-features','MacWebContentsOcclusion,CalculateNativeWinOcclusion');
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 const employees=()=>Object.fromEntries(['leader','researcher','developer','tester','reviewer'].map(id=>[id,{status:'idle'}]));
 const project=()=>({id:'p',name:'연습 프로젝트',path:'/example/project',policy:{paid:[],services:[],secrets:[]},employees:employees(),permissions:[],replies:[]});
@@ -26,7 +27,7 @@ const set=async(p,hour)=>{state={selectedProjectId:'p',projects:[p]};await win.w
 // 최상위에서 whenReady를 기다리면 Electron이 멈춘다.
 app.whenReady().then(async()=>{
 try{
-win=new BrowserWindow({width:1100,height:900,webPreferences:{preload:${JSON.stringify(join(root, 'preload.cjs'))},contextIsolation:true,sandbox:true}});
+win=new BrowserWindow({width:1100,height:900,webPreferences:{preload:${JSON.stringify(join(root, 'preload.cjs'))},backgroundThrottling:false,contextIsolation:true,sandbox:true}});
 win.webContents.on('preload-error',(_,p,e)=>{throw e});
 await win.loadFile(page);
 await win.webContents.executeJavaScript(\`const OriginalDate=Date; window.__officeHour=12; window.Date=class extends OriginalDate {constructor(...args){super(...(args.length?args:[2026,11,23,window.__officeHour]))}};0\`);
