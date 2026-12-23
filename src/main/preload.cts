@@ -9,4 +9,6 @@ contextBridge.exposeInMainWorld('office', {
     return () => { ipcRenderer.removeListener('office:state', listener); };
   },
   pickFolder: () => ipcRenderer.invoke('office:pickFolder'),
+  testNotification: () => ipcRenderer.invoke('office:testNotification'),
+  openNotificationSettings: () => ipcRenderer.invoke('office:openNotificationSettings'),
 });

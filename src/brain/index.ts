@@ -22,8 +22,12 @@ export type Reply = {
 export type Permission = { id: string; replyId: string; employee: string; tool: string; input: Record<string, unknown>; command: string; reason: string; requestedAt: string; answeredAt?: string; answer: 'pending' | 'allow' | 'deny' | 'invalid' };
 const initialNames: Record<Role, string> = { leader: '밤비', researcher: '부엉', developer: '토리', tester: '깡총', reviewer: '나비' };
 export type Project = { employeeNames?: Record<Role, string>; id: string; name: string; path: string; sessionId?: string; replies: Reply[]; policy?: Policy; restorePreview?: Preview; snapshotNotice?: string; permissions?: Permission[]; employees?: Employees; instructionQueue?: string[]; queueNotice?: string; memos?: Partial<Record<Role, string>> };
-export type State = { projects: Project[]; selectedProjectId?: string; employeeLimit: number };
+export type OfficeNotification = { id: string; projectId: string; replyId: string; kind: 'permission' | 'review' | 'blocked' | 'done'; title: string; body: string };
+export type State = { projects: Project[]; selectedProjectId?: string; employeeLimit: number; notificationGuideSeen?: boolean; notifications?: OfficeNotification[]; background?: { working: number; waiting: number; unfinished: boolean }; notificationTarget?: { id: string; projectId: string; replyId: string } };
 export type Action =
+  | { type: 'acknowledgeNotifications' }
+  | { type: 'viewConversation'; projectId?: string; employee?: Role }
+  | { type: 'openConversation'; projectId: string; replyId: string }
   | { type: 'addProject'; path: string }
   | { type: 'setEmployeeLimit'; limit: number }
   | { type: 'renameEmployee'; projectId: string; employee: Role; name: string }
@@ -53,9 +57,41 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
   const listeners = new Set<(state: State) => void>();
   const waiting = new Map<string, (result: ToolResult) => void>();
   const flows = new Map<string, ReturnType<typeof createFlow>>();
-  const save = () => atomicWrite(file, { ...state, projects: state.projects.map(({ memos, ...project }) => project) });
-  const getState = (): State => structuredClone(state);
-  const publish = () => { save(); for (const fn of listeners) fn(getState()); };
+  let viewing: { projectId?: string; employee?: Role } = {};
+  let notifications: OfficeNotification[] = [];
+  const noticed = new Set<string>();
+  // 지난 완료 기록은 앱을 다시 켤 때 알리지 않는다.
+  for (const p of state.projects) {
+    for (const q of p.permissions ?? []) noticed.add(q.id);
+    for (const r of p.replies) if (['done', 'failed', 'stopped'].includes(r.status)) noticed.add(r.id);
+  }
+  const save = () => {
+    const { notifications, background, notificationTarget, ...saved } = state;
+    atomicWrite(file, { ...saved, projects: state.projects.map(({ memos, ...project }) => project) });
+  };
+  const getState = (): State => structuredClone({ ...state, notifications, background: {
+    working: occupied.size,
+    waiting: state.projects.reduce((n, p) => n + (p.permissions ?? []).filter(q => q.answer === 'pending').length, 0),
+    unfinished: flows.size > 0 || state.projects.some(p => p.replies.some(r => ['running', 'queued'].includes(r.status)) || !!p.instructionQueue?.length),
+  } });
+  const publish = () => {
+    notifications = [];
+    const notify = (p: Project, id: string, replyId: string, kind: OfficeNotification['kind']) => {
+      if (noticed.has(id)) return;
+      noticed.add(id);
+      if (viewing.projectId === p.id && viewing.employee === 'leader') return;
+      const text = { permission: '실행 허락이 필요합니다', review: '확인해 주실 일이 있습니다', blocked: '작업이 막혀 멈췄습니다', done: '작업이 끝났습니다' }[kind];
+      notifications.push({ id, projectId: p.id, replyId, kind, title: 'Space', body: text });
+    };
+    for (const p of state.projects) {
+      for (const q of p.permissions ?? []) if (q.answer === 'pending') notify(p, q.id, q.replyId, 'permission');
+      for (const r of p.replies) {
+        if (r.status === 'failed' || (r.status === 'done' && r.tasks?.some(t => t.status === 'failed'))) notify(p, r.id, r.id, 'blocked');
+        else if (r.status === 'done') notify(p, r.id, r.id, r.question ? 'review' : 'done');
+      }
+    }
+    save(); for (const fn of listeners) fn(getState());
+  };
   for (const p of state.projects) for (const r of p.replies) if (r.status === 'running') {
     r.status = 'stopped'; r.activity = ''; r.reason = '앱이 닫혀 답변이 중단되었습니다.';
   }
@@ -240,6 +276,10 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
   }
 
   function act(action: Action): Result | Promise<Result> {
+    if (action.type === 'acknowledgeNotifications') { state.notificationGuideSeen = true; publish(); return { ok: true }; }
+    if (action.type === 'viewConversation') {
+      viewing = { projectId: action.projectId, employee: action.employee }; return { ok: true };
+    }
     if (action.type === 'setEmployeeLimit') {
       if (!Number.isInteger(action.limit) || action.limit < 1 || action.limit > 5) return { ok: false, reason: '동시에 일할 직원은 1~5명으로 골라 주세요.' };
       state.employeeLimit = action.limit; drainSeats(); publish(); return { ok: true };
@@ -269,7 +309,11 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
       if (!Object.hasOwn(employeeNames, action.employee) || typeof action.text !== 'string') return { ok: false, reason: '직원과 메모를 확인해 주세요.' };
       saveMemo(p, action.employee, action.text); return { ok: true };
     }
-    if (action.type === 'selectProject') { state.selectedProjectId = p.id; publish(); return { ok: true }; }
+    if (action.type === 'openConversation') {
+      if (!p.replies.some(r => r.id === action.replyId)) return { ok: false, reason: '대화를 찾을 수 없습니다.' };
+      state.selectedProjectId = p.id; state.notificationTarget = { id: randomUUID(), projectId: p.id, replyId: action.replyId }; publish(); return { ok: true };
+    }
+    if (action.type === 'selectProject') { state.selectedProjectId = p.id; delete state.notificationTarget; publish(); return { ok: true }; }
     if (restoring.has(p.id)) return { ok: false, reason: '파일 상태를 확인하거나 되돌리는 중입니다.' };
     if (action.type === 'removeProject') {
       if (flows.has(p.id) || p.replies.some(r => r.status === 'running') || p.instructionQueue?.length) return { ok: false, reason: '일을 마치거나 기다리는 지시를 취소한 뒤 빼 주세요.' };

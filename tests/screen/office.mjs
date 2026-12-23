@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import electron from 'electron';
 const root = mkdtempSync(join(tmpdir(), 'space-office-screen-'));
-const shots = resolve('.scratch/issue-23'); mkdirSync(shots, { recursive: true });
-writeFileSync(join(root, 'preload.cjs'), `const {contextBridge,ipcRenderer}=require('electron');contextBridge.exposeInMainWorld('office',{getState:()=>ipcRenderer.invoke('get'),act:a=>ipcRenderer.invoke('act',a),pickFolder:async()=>null,subscribe:fn=>{ipcRenderer.on('state',(_,s)=>fn(s));return()=>{}}});`);
+const shots = resolve('.scratch/issue-24'); mkdirSync(shots, { recursive: true });
+writeFileSync(join(root, 'preload.cjs'), `const {contextBridge,ipcRenderer}=require('electron');contextBridge.exposeInMainWorld('office',{getState:()=>ipcRenderer.invoke('get'),act:a=>ipcRenderer.invoke('act',a),pickFolder:async()=>null,testNotification:()=>ipcRenderer.invoke('notification-test'),openNotificationSettings:()=>ipcRenderer.invoke('notification-settings'),subscribe:fn=>{ipcRenderer.on('state',(_,s)=>fn(s));return()=>{}}});`);
 const main = `
 import {app,BrowserWindow,ipcMain} from 'electron';
 import {writeFileSync} from 'node:fs';
@@ -18,18 +18,30 @@ app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');app.comma
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 const employees=()=>Object.fromEntries(['leader','researcher','developer','tester','reviewer'].map(id=>[id,{status:'idle'}]));
 const project=()=>({id:'p',name:'연습 프로젝트',path:'/example/project',policy:{paid:[],services:[],secrets:[]},employees:employees(),permissions:[],replies:[]});
-let state={selectedProjectId:'p',projects:[project()]}, actions=[],win;
+let state={selectedProjectId:'p',projects:[project()]}, actions=[],win,notificationTests=0,notificationSettings=0,viewing;
+ipcMain.handle('notification-test',()=>{notificationTests++});
+ipcMain.handle('notification-settings',()=>{notificationSettings++});
 ipcMain.handle('get',()=>state);
-ipcMain.handle('act',(_,a)=>{actions.push(a);if(a.type==='selectProject')state.selectedProjectId=a.projectId;if(a.type==='setEmployeeLimit')state.employeeLimit=a.limit;if(a.type==='renameEmployee'){const p=state.projects.find(p=>p.id===a.projectId);(p.employeeNames??={})[a.employee]=a.name;}if(a.type==='removeProject'){state.projects=state.projects.filter(p=>p.id!==a.projectId);if(state.selectedProjectId===a.projectId)state.selectedProjectId=state.projects[0]?.id;}if(a.type==='saveMemo'){const p=state.projects.find(p=>p.id===a.projectId);(p.memos??={})[a.employee]=a.text;}if(a.type==='stop'){const p=state.projects[0];p.replies.at(-1).status='stopped';}win.webContents.send('state',state);return {ok:true}});
+ipcMain.handle('act',(_,a)=>{if(a.type==='viewConversation'){viewing=a;return {ok:true}}actions.push(a);if(a.type==='acknowledgeNotifications')state.notificationGuideSeen=true;if(a.type==='selectProject')state.selectedProjectId=a.projectId;if(a.type==='setEmployeeLimit')state.employeeLimit=a.limit;if(a.type==='renameEmployee'){const p=state.projects.find(p=>p.id===a.projectId);(p.employeeNames??={})[a.employee]=a.name;}if(a.type==='removeProject'){state.projects=state.projects.filter(p=>p.id!==a.projectId);if(state.selectedProjectId===a.projectId)state.selectedProjectId=state.projects[0]?.id;}if(a.type==='saveMemo'){const p=state.projects.find(p=>p.id===a.projectId);(p.memos??={})[a.employee]=a.text;}if(a.type==='stop'){const p=state.projects[0];p.replies.at(-1).status='stopped';}win.webContents.send('state',state);return {ok:true}});
 const action=async type=>{for(let i=0;i<100;i++){if(actions.at(-1)?.type===type)return;await pause(20)}assert.fail('행동을 받지 못함: '+type)};
 const check=async(name,fn)=>{assert.ok(await win.webContents.executeJavaScript('('+fn.toString()+')()'),name);console.log('통과: '+name)};
-const set=async(p,hour)=>{state={selectedProjectId:'p',projects:[p]};await win.webContents.executeJavaScript('window.__officeHour='+hour);win.webContents.send('state',state);await pause(250)};
+const set=async(p,hour)=>{state={selectedProjectId:'p',projects:[p],notificationGuideSeen:true};await win.webContents.executeJavaScript('window.__officeHour='+hour);win.webContents.send('state',state);await pause(250)};
 // 최상위에서 whenReady를 기다리면 Electron이 멈춘다.
 app.whenReady().then(async()=>{
 try{
 win=new BrowserWindow({width:1100,height:900,webPreferences:{preload:${JSON.stringify(join(root, 'preload.cjs'))},backgroundThrottling:false,contextIsolation:true,sandbox:true}});
 win.webContents.on('preload-error',(_,p,e)=>{throw e});
-await win.loadFile(page);
+await win.loadFile(page);await pause(150);
+await check('처음 켤 때 알림 설정 안내와 시험·설정 열기 단추, 창 숨기기 설명을 보인다',()=>document.querySelector('#settings').open&&document.querySelector('#settings').innerText.includes('처음에는 Mac 알림')&&document.querySelector('#settings').innerText.includes('Cmd+Q')&&!!document.querySelector('#notification-test')&&!!document.querySelector('#notification-settings'));
+await action('acknowledgeNotifications');
+writeFileSync(shots+'/14-첫실행-알림안내.png',(await win.webContents.capturePage()).toPNG());
+await win.webContents.executeJavaScript('document.querySelector("#notification-test").click();document.querySelector("#notification-settings").click()');await pause(100);
+assert.equal(notificationTests,1);assert.equal(notificationSettings,1);
+await check('시험 알림 요청을 성공 표시로 여기지 않고 직접 보도록 안내한다',()=>document.querySelector('#notification-status').innerText.includes('보이지 않으면 Mac 알림 설정'));
+await win.webContents.executeJavaScript('document.querySelector("#settings-close").click()');
+await win.loadFile(page);await pause(250);
+await check('다시 켜면 이미 본 알림 안내를 자동으로 열지 않는다',()=>!document.querySelector('#settings').open);
+
 await win.webContents.executeJavaScript(\`const OriginalDate=Date; window.__officeHour=12; window.Date=class extends OriginalDate {constructor(...args){super(...(args.length?args:[2026,11,23,window.__officeHour]))}};0\`);
 await set(project(),12);
 await win.webContents.executeJavaScript('document.querySelector(\"#employees [data-employee=developer]\").focus();document.activeElement.click()');
@@ -175,6 +187,12 @@ await shot('13-층빼기-확인.png');
 await win.webContents.executeJavaScript('document.querySelector("#remove-cancel").click()');assert.equal(actions.length,beforeRemove);
 await win.webContents.executeJavaScript('document.querySelector("#remove-project").click();document.querySelector("#remove-confirmed").click()');await action('removeProject');await pause(70);
 await check('목록에서 뺀 뒤 남은 층을 보인다',()=>document.querySelector('#title').innerText==='개발 층'&&document.querySelectorAll('#projects button').length===29);
+
+const notified=project();notified.replies=[{id:'old',prompt:'알림으로 열 대화',text:'확인할 결과',status:'done'},{id:'new',prompt:'새 대화',text:'최근 결과',status:'done'}];
+await set(notified,12);await win.webContents.executeJavaScript('document.querySelector("#employees [data-employee=developer]").click();document.querySelector("#settings-open").click()');
+state.notificationTarget={id:'notification-click',projectId:'p',replyId:'old'};win.webContents.send('state',state);await pause(150);
+await check('알림을 누르면 다른 직원과 설정에서 나와 해당 팀장 대화를 연다',()=>!document.querySelector('#settings').open&&document.querySelector('#employee-title').innerText.includes('밤비')&&!!document.querySelector('#conversation [data-reply-id="old"]'));
+await shot('15-알림클릭-대화.png');
 
 win.setSize(1100,900);await win.loadFile(${JSON.stringify(resolve('.scratch/issue-19/시안.html'))});await pause(250);await shot('0-선택시안.png');
 console.log('직원 대화·기록 지우기를 포함한 화면 캡처와 시안 저장 완료');

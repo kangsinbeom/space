@@ -6,20 +6,25 @@ import type { Action } from '../brain/index.js';
 import { createEmployeeRunner } from '../runner/index.js';
 import { createProcesses } from '../runner/processes.js';
 import { loginEnvironment, findClaude, findCodex } from './environment.js';
+import { createBackground } from './background.js';
 
 let brain: ReturnType<typeof createBrain>;
 let processes: ReturnType<typeof createProcesses> | undefined;
 let window: BrowserWindow | undefined;
+let background: ReturnType<typeof createBackground> | undefined;
 const page = fileURLToPath(new URL('../../src/renderer/index.html', import.meta.url));
 const pageUrl = new URL('../../src/renderer/index.html', import.meta.url).href;
 function isAction(value: unknown): value is Action {
   if (!value || typeof value !== 'object') return false;
   const a = value as Record<string, unknown>;
+  if (a.type === 'acknowledgeNotifications') return true;
+  if (a.type === 'viewConversation') return (a.projectId === undefined || typeof a.projectId === 'string') && (a.employee === undefined || ['leader', 'researcher', 'developer', 'tester', 'reviewer'].includes(String(a.employee)));
   if (a.type === 'addProject') return typeof a.path === 'string';
   if (a.type === 'setEmployeeLimit') return typeof a.limit === 'number';
   if (typeof a.projectId !== 'string') return false;
   if (a.type === 'renameEmployee') return ['leader', 'researcher', 'developer', 'tester', 'reviewer'].includes(String(a.employee)) && typeof a.name === 'string';
   if (a.type === 'removeProject') return true;
+  if (a.type === 'saveMemo') return ['leader', 'researcher', 'developer', 'tester', 'reviewer'].includes(String(a.employee)) && typeof a.text === 'string';
   if (a.type === 'cancelInstruction' || a.type === 'firstInstruction') return typeof a.replyId === 'string';
   if (a.type === 'clearHistory') return typeof a.confirmed === 'boolean';
   if (a.type === 'stopEmployee' || a.type === 'tellEmployee') return ['researcher', 'developer', 'tester', 'reviewer'].includes(String(a.employee)) && (a.type === 'stopEmployee' || (typeof a.text === 'string' && (a.interrupt === undefined || typeof a.interrupt === 'boolean')));
@@ -40,12 +45,17 @@ function openWindow() {
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.on('closed', () => { window = undefined; });
+  window.on('close', event => { if (background && !background.quitting) { event.preventDefault(); background.hide(); } });
+  window.on('blur', () => { brain.act({ type: 'viewConversation' }); });
   void window.loadFile(page);
 }
-// shortcut: <사용자 미확인> 저장 파일과 직원 프로세스의 충돌을 막기 위해 앱은 하나만 연다.
+function showWindow() {
+  if (!window) openWindow();
+  if (window!.isMinimized()) window!.restore();
+  window!.show(); window!.focus();
+}
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', () => { window?.show(); window?.focus(); });
   app.whenReady().then(() => {
     const dataDir = app.getPath('userData');
     processes = createProcesses(dataDir);
@@ -56,25 +66,22 @@ else {
       ? { start() { throw new Error(environmentError); } }
       : createEmployeeRunner({ claude: findClaude(env), codex: findCodex(env), env, processes });
     brain = createBrain({ dataDir, runner, now: () => new Date().toISOString() });
+    background = createBackground(brain, showWindow, () => window?.hide(), () => processes?.close());
     brain.subscribe(state => { for (const win of BrowserWindow.getAllWindows()) win.webContents.send('office:state', state); });
-    for (const channel of ['act', 'getState', 'pickFolder']) ipcMain.handle(`office:${channel}`, async (event, action: unknown) => {
+    for (const channel of ['act', 'getState', 'pickFolder', 'testNotification', 'openNotificationSettings']) ipcMain.handle(`office:${channel}`, async (event, action: unknown) => {
       if (event.sender !== window?.webContents || event.senderFrame?.url !== pageUrl) throw new Error('허용하지 않은 화면입니다.');
       if (channel === 'getState') return brain.getState();
+      if (channel === 'testNotification') return background!.testNotification();
+      if (channel === 'openNotificationSettings') return background!.openNotificationSettings();
       if (channel === 'pickFolder') {
         const result = await dialog.showOpenDialog(window!, { properties: ['openDirectory'] });
         return result.canceled ? null : result.filePaths[0] ?? null;
       }
       if (!isAction(action)) return { ok: false, reason: '알 수 없는 요청입니다.' };
+      if (action.type === 'viewConversation' && !window?.isFocused()) return brain.act({ type: 'viewConversation' });
       try { return await brain.act(action); }
       catch { return { ok: false, reason: '대화를 저장하지 못했습니다. 앱 저장 폴더의 공간과 권한을 확인해 주세요.' }; }
     });
     openWindow();
-    app.on('activate', () => { if (!window) openWindow(); });
-  }).catch(error => { dialog.showErrorBox('Space를 열지 못했습니다', String(error)); app.quit(); });
-  app.on('before-quit', () => {
-    try {
-      if (brain) for (const p of brain.getState().projects) if (p.replies.some(r => r.status === 'running')) brain.act({ type: 'stop', projectId: p.id });
-    } finally { processes?.close(); }
-  });
-  app.on('window-all-closed', () => app.quit());
+  }).catch(error => { dialog.showErrorBox('Space를 열지 못했습니다', String(error)); processes?.close(); app.exit(1); });
 }

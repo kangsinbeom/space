@@ -16,6 +16,15 @@ let memoProject;
 let memoEmployee;
 let renameProject, renameEmployee, removeProject;
 let travelling = false;
+let notificationTarget, notificationGuideOpened = false;
+function reportConversation() {
+  const visible = document.hasFocus() && !document.hidden && !document.querySelector('dialog[open]');
+  void api.act({ type: 'viewConversation', projectId: visible ? state?.selectedProjectId : undefined, employee: visible ? selectedEmployee : undefined });
+}
+window.addEventListener('focus', reportConversation);
+window.addEventListener('blur', reportConversation);
+document.addEventListener('visibilitychange', reportConversation);
+new MutationObserver(reportConversation).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'] });
 const staffName = (role, project) => project?.employeeNames?.[role] ?? staff.find(e => e.id === role).name;
 async function travel(projectId) {
   if (travelling || projectId === state.selectedProjectId) return;
@@ -41,6 +50,11 @@ function element(tag, text, className) {
   return node;
 }
 function render(next) {
+  const target = next.notificationTarget?.id !== notificationTarget ? next.notificationTarget : undefined;
+  if (target) {
+    notificationTarget = target.id; selectedEmployee = 'leader';
+    for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+  }
   const previous = state?.selectedProjectId;
   if (previous !== next.selectedProjectId) {
     if (previous) drafts.set(previous, message.value);
@@ -110,6 +124,7 @@ function render(next) {
     const user = element('article', '', 'user');
     user.append(element('strong', r.direct ? `나 → ${staffName(r.direct, project)}` : '나'), element('p', r.prompt));
     const reply = element('article', '', 'reply');
+    reply.dataset.replyId = r.id;
     reply.append(element('strong', '팀장'), element('p', r.text));
     for (const [index, task] of (r.tasks ?? []).entries()) {
       const names = { leader: '팀장', researcher: '조사', developer: '개발', tester: '테스트', reviewer: '검토' };
@@ -198,6 +213,14 @@ function render(next) {
   document.querySelector('#clear-open').disabled = !project || running;
   renderHistory();
   if (atBottom || previous !== state.selectedProjectId) conversation.scrollTop = conversation.scrollHeight;
+  if (target) [...conversation.querySelectorAll('[data-reply-id]')].find(node => node.dataset.replyId === target.replyId)?.scrollIntoView({ block: 'center' });
+  if (!state.notificationGuideSeen && !notificationGuideOpened) {
+    notificationGuideOpened = true;
+    document.querySelector('#employee-limit').value = String(state.employeeLimit ?? 3);
+    document.querySelector('#settings').showModal();
+    void api.act({ type: 'acknowledgeNotifications' });
+  }
+  reportConversation();
 }
 async function act(action) {
   error.textContent = '';
@@ -320,6 +343,15 @@ document.querySelector('#settings-open').addEventListener('click', () => {
   document.querySelector('#settings').showModal();
 });
 document.querySelector('#settings-close').addEventListener('click', () => document.querySelector('#settings').close());
+document.querySelector('#notification-test').addEventListener('click', async () => {
+  const status = document.querySelector('#notification-status');
+  try { await api.testNotification(); status.textContent = '시험 알림을 요청했습니다. 보이지 않으면 Mac 알림 설정을 확인해 주세요.'; }
+  catch { status.textContent = '시험 알림을 요청하지 못했습니다.'; }
+});
+document.querySelector('#notification-settings').addEventListener('click', async () => {
+  try { await api.openNotificationSettings(); }
+  catch { document.querySelector('#notification-status').textContent = 'Mac 시스템 설정에서 알림을 열어 주세요.'; }
+});
 document.querySelector('#settings-form').addEventListener('submit', async event => {
   event.preventDefault();
   if (await act({ type: 'setEmployeeLimit', limit: Number(document.querySelector('#employee-limit').value) })) document.querySelector('#settings').close();
