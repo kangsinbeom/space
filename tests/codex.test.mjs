@@ -117,3 +117,13 @@ test('사용량과 한도: Codex 누적 증가분만 더하고 캐시·반복 �
   assert.deepEqual(f.state().usage.researcher, { input: 17, output: 8, cacheRead: 5, cacheCreation: 3 });
   assert.deepEqual(f.state().limits.codex.primary, { usedPercent: 42, resetsAt: 12345, windowMinutes: 300 });
 });
+
+for (const mode of ['limit-structured', 'limit-turn', 'limit-fallback', 'limit-auth', 'limit-rate', 'limit-overload', 'limit-generic']) test(`Codex 한도 신호 ${mode}: 구독 한도만 멈추고 로그인·일반 429·서버 실패는 구분한다`, async t => {
+  const f = await fixture(t, mode); const events = [];
+  const handle = f.codex.start({ projectPath: f.projectPath, role: 'researcher', prompt: '읽기' }, e => events.push(e));
+  await waitFor(() => events.some(e => ['limited', 'failed'].includes(e.type)));
+  const limited = events.find(e => e.type === 'limited');
+  assert.equal(!!limited, ['limit-structured', 'limit-turn', 'limit-fallback'].includes(mode));
+  if (limited) assert.equal(limited.resetsAt, 1797984120);
+  handle.stop();
+});

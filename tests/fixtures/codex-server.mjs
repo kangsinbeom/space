@@ -27,6 +27,14 @@ createInterface({ input: process.stdin }).on('line', line => {
       event(usage(125, 23, 35, 7), usage(15, 3, 5, 2));
       send({ method: 'account/rateLimits/updated', params: { rateLimits: { primary: { usedPercent: 42, windowDurationMins: 300, resetsAt: 12345 }, secondary: null } } });
     }
+    if (mode.startsWith('limit-')) {
+      send({ method: 'account/rateLimits/updated', params: { rateLimits: { primary: { usedPercent: 100, resetsAt: 1797984060 }, secondary: { usedPercent: 100, resetsAt: 1797984120 } } } });
+      const codexErrorInfo = { 'limit-structured': 'usageLimitExceeded', 'limit-turn': 'usageLimitExceeded', 'limit-auth': 'unauthorized', 'limit-rate': 'rateLimitExceeded', 'limit-overload': 'serverOverloaded' }[mode];
+      const message = mode === 'limit-fallback' || mode === 'limit-auth' ? 'You have reached your usage limit' : 'HTTP 429';
+      if (mode === 'limit-turn') send({ method: 'turn/completed', params: { turn: { status: 'failed', error: { codexErrorInfo, message } } } });
+      else send({ method: 'error', params: { error: { ...(codexErrorInfo ? { codexErrorInfo } : {}), message }, willRetry: mode === 'limit-structured' } });
+      return;
+    }
     if (mode === 'disconnect') { process.exit(0); }
     if (['hang', 'steer', 'steer-failed'].includes(mode)) return;
     if (mode === 'requests') {

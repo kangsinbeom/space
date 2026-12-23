@@ -201,6 +201,21 @@ await shot('16-멈춘일-이어하기.png');
 await win.webContents.executeJavaScript('[...document.querySelectorAll("#conversation button")].find(b=>b.textContent==="이어서 하기").click()');await action('answerRecovery');assert.equal(actions.at(-1).resume,true);assert.equal(actions.at(-1).replyId,'interrupted');
 await win.webContents.executeJavaScript('[...document.querySelectorAll("#conversation button")].find(b=>b.textContent==="하지 않기").click()');await pause(50);await action('answerRecovery');assert.equal(actions.at(-1).resume,false);
 
+const limited=project();limited.replies=[{id:'limit-reply',prompt:'자료 확인',text:'',status:'running',tasks:[{id:'limit-task',employee:'researcher',title:'자료 조사',model:'default',status:'stopped',limited:{resetsAt:1797984060}}]}];
+await set(limited,12);
+await win.webContents.executeJavaScript('document.querySelector("#employees [data-employee=leader]").click()');
+await check('Codex 한도는 대화창에 풀리는 시각과 두 선택을 보인다',()=>{const c=document.querySelector('#conversation');return c.innerText.includes('Codex 한도')&&c.innerText.includes('풀리는 시각')&&['Claude로 대신','기다리기'].every(t=>[...c.querySelectorAll('button')].some(b=>b.textContent===t))});
+await shot('20-Codex-한도선택.png');
+await win.webContents.executeJavaScript('[...document.querySelectorAll("#conversation button")].find(b=>b.textContent==="Claude로 대신").click()');await action('answerLimit');assert.equal(actions.at(-1).useClaude,true);
+await win.webContents.executeJavaScript('[...document.querySelectorAll("#conversation button")].find(b=>b.textContent==="기다리기").click()');await pause(50);await action('answerLimit');assert.equal(actions.at(-1).useClaude,false);
+const claudeLimited=project();claudeLimited.replies=[{id:'claude-limit',prompt:'자료 확인',text:'',status:'stopped',recovery:true,limit:{engine:'claude',resetsAt:1797984060},reason:'Claude 한도가 차 모든 프로젝트의 Claude 일을 멈췄습니다.'}];
+await set(claudeLimited,12);
+await check('Claude 한도는 앱 직접 알림과 시각을 보이고 해제 전 이어 하기를 막는다',()=>{const c=document.querySelector('#conversation');return c.innerText.includes('앱 알림')&&c.innerText.includes('모든 프로젝트')&&c.innerText.includes('풀리는 시각')&&[...c.querySelectorAll('button')].find(b=>b.textContent==='이어서 하기').disabled});
+await shot('21-Claude-한도멈춤.png');
+claudeLimited.replies[0].limit.ready=true;await set(claudeLimited,12);
+await check('Claude 해제 시각 뒤 이어서 할지 묻고 사용자 선택을 기다린다',()=>document.querySelector('#conversation').innerText.includes('이어서 할까요?')&&![...document.querySelectorAll('#conversation button')].find(b=>b.textContent==='이어서 하기').disabled);
+await shot('22-Claude-한도이어하기.png');
+
 const usageProject=project();usageProject.usage={developer:{input:100,output:20,cacheRead:30,cacheCreation:5}};usageProject.limits={claude:{five_hour:{status:'allowed_warning',usedPercent:80}}};
 await set(usageProject,12);
 await win.webContents.executeJavaScript('document.querySelector("#usage").parentElement.open=true;document.querySelector("#employees [data-employee=developer]").click();document.querySelector("#model-open").click()');

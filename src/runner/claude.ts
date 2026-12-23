@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { dirname, join, resolve, relative } from 'node:path';
 import { mkdtempSync, rmSync, lstatSync, realpathSync, readdirSync } from 'node:fs';
 import { testOutputPaths } from '../brain/snapshots.js';
+import { limitFailure, resetTime, limitBlocks, busyServer } from './limits.js';
 import { models } from '../models.js';
 import { defaultModels, employeeNames } from './types.js';
 import { homedir, tmpdir } from 'node:os';
@@ -159,12 +160,18 @@ export function createClaudeRunner({ executable, env, processes }: {
               streamedBlock = true; write(message.event.delta.text);
             }
           }
+          if ((message.type === 'assistant' && message.error === 'rate_limit' && !busyServer(JSON.stringify(message.message.content))) || (message.type === 'system' && message.subtype === 'api_retry' && message.usage_limit)) {
+            finished = true; flush(); emit({ type: 'limited', ...(message.type === 'system' ? resetTime(message.usage_limit?.resets_at) : {}) }); stop(); break;
+          }
           if (message.type === 'assistant' && !streamedBlock) {
             for (const block of message.message.content) if (block.type === 'text') write(block.text);
           }
           if (message.type === 'rate_limit_event') {
             const info = message.rate_limit_info;
             emit({ type: 'limits', limits: { [info.rateLimitType ?? 'claude']: { status: info.status, ...(info.utilization !== undefined ? { usedPercent: info.utilization * 100 } : {}), ...(info.resetsAt !== undefined ? { resetsAt: info.resetsAt } : {}) } } });
+          }
+          if (message.type === 'rate_limit_event' && limitBlocks(message.rate_limit_info)) {
+            finished = true; flush(); emit({ type: 'limited', ...resetTime(message.rate_limit_info.resetsAt) }); stop(); break;
           }
           if (message.type === 'result') {
             if (message.usage) emit({ type: 'usage', tokens: { input: message.usage.input_tokens, output: message.usage.output_tokens, cacheRead: message.usage.cache_read_input_tokens, cacheCreation: message.usage.cache_creation_input_tokens } });
@@ -174,7 +181,7 @@ export function createClaudeRunner({ executable, env, processes }: {
               if (sent.size) ending = setTimeout(() => emit({ type: 'done' }), 10_000); else emit({ type: 'done' });
             }
             else if (sessionId && lostSession(message.subtype === 'success' ? message.result : message.errors.join('\n'))) return await run(undefined);
-            else emit({ type: 'failed', reason: friendlyFailure(message.subtype === 'success' ? message.result : message.errors.join('\n'), who) });
+            else emit(limitFailure(message.subtype === 'success' ? message.result : message.errors.join('\n')) ?? { type: 'failed', reason: friendlyFailure(message.subtype === 'success' ? message.result : message.errors.join('\n'), who) });
           }
         }
         if (!finished && !stopped) emit({ type: 'failed', reason: `${who}과의 연결이 끊겼습니다. 다시 말해 주세요.` });
@@ -182,7 +189,7 @@ export function createClaudeRunner({ executable, env, processes }: {
         flush();
         const reason = error instanceof Error ? error.message : String(error);
         if (!stopped && sessionId && lostSession(reason)) return await run(undefined);
-        if (!stopped) emit({ type: 'failed', reason: friendlyFailure(reason, who) });
+        if (!stopped) emit(limitFailure(reason) ?? { type: 'failed', reason: friendlyFailure(reason, who) });
       } finally { if (child) processes.stop(child); if (testDirectory) rmSync(testDirectory, { recursive: true, force: true }); }
     };
     void run(input.sessionId);

@@ -1,3 +1,4 @@
+import { limitFailure, resetTime } from './limits.js';
 import { createInterface } from 'node:readline';
 import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
@@ -37,6 +38,7 @@ export function createCodexRunner({ executable, env, processes }: {
 }): Runner {
   return { start(input, emit) {
     let stopped = false, id = 0, finalText = '';
+    let resetsAt: number | undefined;
     const tokenTotals = new Map<string, { input: number; output: number; cacheRead: number; cacheCreation: number }>();
     let threadId: string | undefined, turnId: string | undefined;
     let child: ReturnType<typeof processes.spawn> | undefined;
@@ -57,7 +59,7 @@ export function createCodexRunner({ executable, env, processes }: {
       pending.clear();
       if (child) processes.stop(child);
     };
-    const end = (event: Progress) => { if (!stopped) { stop(); emit(event); } };
+    const end = (event: Progress) => { if (!stopped) { stop(); emit(event.type === 'limited' ? { ...event, ...resetTime(event.resetsAt ?? resetsAt) } : event); } };
     const send = (message: unknown) => { if (!stopped) child!.stdin.write(JSON.stringify(message) + '\n'); };
     const call = <T = unknown>(method: string, params: unknown): Promise<T> => new Promise((resolve, reject) => {
       if (stopped) { reject(new Error('연결이 끝났습니다.')); return; }
@@ -86,9 +88,15 @@ export function createCodexRunner({ executable, env, processes }: {
               else send({ id: m.id, error: { code: -32601, message: reason } });
             } else if (m.id !== undefined) {
               const waiter = pending.get(m.id); pending.delete(m.id);
-              if (m.error) waiter?.reject(new Error(m.error.message)); else waiter?.resolve(m.result);
+              if (m.error) {
+                if (m.error.data?.codexErrorInfo === 'usageLimitExceeded') { end({ type: 'limited', ...resetTime(resetsAt) }); return; }
+                if (m.error.data?.codexErrorInfo) { end({ type: 'failed', reason: failure(m.error.message) }); return; }
+                waiter?.reject(new Error(m.error.message));
+              } else waiter?.resolve(m.result);
             } else if (m.method === 'account/rateLimits/updated') {
               const limits = m.params.rateLimits;
+              const times = ['primary', 'secondary'].map(key => limits[key]).filter(value => value?.usedPercent >= 100 && Number.isFinite(value.resetsAt)).map(value => value.resetsAt);
+              resetsAt = times.length ? Math.max(...times) : undefined;
               emit({ type: 'limits', limits: Object.fromEntries(['primary', 'secondary'].filter(key => limits[key]).map(key => [limits.limitId ? `${limits.limitId} ${key}` : key, { usedPercent: limits[key].usedPercent, ...(limits[key].resetsAt != null ? { resetsAt: limits[key].resetsAt } : {}), ...(limits[key].windowDurationMins != null ? { windowMinutes: limits[key].windowDurationMins } : {}) }])) });
             } else if (m.method === 'thread/tokenUsage/updated') {
               const { total, last } = m.params.tokenUsage;
@@ -108,8 +116,15 @@ export function createCodexRunner({ executable, env, processes }: {
               if (m.method === 'item/completed' && item.type === 'agentMessage') {
                 if (!item.phase || item.phase === 'final_answer') finalText = item.text; else emit({ type: 'text', text: `${item.text}\n` });
               }
+            } else if (m.method === 'error' && (!m.params.willRetry || m.params.error.codexErrorInfo === 'usageLimitExceeded')) {
+              const error = m.params.error;
+              end(error.codexErrorInfo === 'usageLimitExceeded' ? { type: 'limited', ...resetTime(resetsAt) } : (!error.codexErrorInfo ? limitFailure(error.message) : undefined) ?? { type: 'failed', reason: failure(error.message) });
             } else if (m.method === 'turn/completed') {
-              if (m.params.turn.status !== 'completed') throw new Error(m.params.turn.error?.message ?? '작업이 중단되었습니다.');
+              if (m.params.turn.error?.codexErrorInfo === 'usageLimitExceeded') { end({ type: 'limited', ...resetTime(resetsAt) }); return; }
+              if (m.params.turn.status !== 'completed') {
+                const error = m.params.turn.error;
+                end((!error?.codexErrorInfo ? limitFailure(error?.message ?? '') : undefined) ?? { type: 'failed', reason: failure(error?.message ?? '작업이 중단되었습니다.') }); return;
+              }
               let report: Report;
               try { report = JSON.parse(finalText); if (!validReport(report)) throw new Error(); }
               catch { throw new Error('결과의 JSON 형식이 잘못되어 통과로 처리하지 않았습니다.'); }
@@ -118,7 +133,7 @@ export function createCodexRunner({ executable, env, processes }: {
               emit({ type: 'text', text: `\n${report.summary}` });
               end({ type: 'done' });
             }
-          } catch (error) { end({ type: 'failed', reason: failure(error instanceof Error ? error.message : String(error)) }); }
+          } catch (error) { end(limitFailure(error instanceof Error ? error.message : String(error)) ?? { type: 'failed', reason: failure(error instanceof Error ? error.message : String(error)) }); }
         });
         // stderr를 비워 두어 서버 출력 때문에 멈추지 않게 한다. 로그인 확인은 account/read로 한다.
         child.stderr.resume();
@@ -145,7 +160,7 @@ export function createCodexRunner({ executable, env, processes }: {
         clearTimeout(startup);
         const started = await call<{ turn: { id: string } }>('turn/start', { threadId: thread.thread.id, input: [{ type: 'text', text: input.prompt, text_elements: [] }], outputSchema });
         turnId = started.turn.id; steer();
-      } catch (error) { end({ type: 'failed', reason: failure(error instanceof Error ? error.message : String(error)) }); }
+      } catch (error) { end(limitFailure(error instanceof Error ? error.message : String(error)) ?? { type: 'failed', reason: failure(error instanceof Error ? error.message : String(error)) }); }
     };
     void run();
     return { stop, alive: () => !stopped && (!child || processes.alive(child)), send(messageId, text) {

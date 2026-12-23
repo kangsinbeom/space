@@ -96,3 +96,6 @@ dialog { padding: 18px 20px; line-height: 1.6; } dialog h3 { margin: 0 0 10px; f
 dialog form { padding: 0; } dialog select, dialog input, dialog textarea { border: 1px solid var(--line); border-radius: 5px; background: #fff; padding: 5px 8px; }
 #model-form label { display: flex; align-items: center; gap: 10px; margin: 8px 0 4px; } #model-form p { margin: 0 0 8px; color: var(--muted); font-size: 12px; }
 #model-form button, #memo-form button, dialog > button { margin: 6px 6px 0 0; }
+#policy-panel { padding: 3px 12px; font-size: 12px; } .dialogue-heading { padding: 5px 12px; gap: 6px; } .dialogue-heading button { font-size: 12px; padding: 4px 8px; }
+#conversation { padding: 8px 12px; } #message { height: 36px; min-height: 36px; }
+@media (min-height: 840px) { .deck { flex-basis: 300px; } #office-stage { min-height: 420px; } }

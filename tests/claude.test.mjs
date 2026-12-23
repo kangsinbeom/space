@@ -99,3 +99,27 @@ test('Claude 조사·검토는 읽기와 보고만, 토큰과 SDK 한도 알림 
   `], { encoding: 'utf8', timeout: 10000 });
   assert.equal(result.status, 0, result.stderr + result.stdout);
 });
+
+for (const mode of ['rejected', 'assistant', 'retry', 'fallback', 'auth', 'overload', 'generic']) test(`Claude 한도 신호 ${mode}: 구조화된 구독 한도 우선, 로그인·일반 실패 제외`, () => {
+  const result = spawnSync(process.execPath, ['--experimental-test-module-mocks', '--input-type=module', '-e', `
+    import { mock } from 'node:test';
+    import assert from 'node:assert/strict';
+    const events = [], mode = ${JSON.stringify(mode)};
+    mock.module('@anthropic-ai/claude-agent-sdk', { namedExports: {
+      tool: () => ({}), createSdkMcpServer: () => ({}),
+      query: () => (async function* () {
+        if (mode === 'rejected') yield { type:'rate_limit_event', rate_limit_info:{ status:'rejected',resetsAt:1797984060 } };
+        else if (mode === 'assistant') yield { type:'assistant',error:'rate_limit',message:{content:[]} };
+        else if (mode === 'retry') yield { type:'system',subtype:'api_retry',usage_limit:{resets_at:1797984060} };
+        else yield { type:'result',subtype:'error_during_execution',errors:[{ fallback:'You have reached your usage limit',auth:'authentication failed: You have reached your usage limit',overload:'server overloaded',generic:'HTTP 429 rate limit' }[mode]] };
+      })(),
+    }});
+    const { createClaudeRunner } = await import('./dist/runner/claude.js');
+    const handle = createClaudeRunner({executable:'fake',env:{},processes:{stop(){}}}).start({projectPath:process.cwd(),role:'researcher',prompt:'읽기'},e=>events.push(e));
+    while (!events.some(e=>['limited','failed'].includes(e.type))) await new Promise(r=>setImmediate(r));
+    assert.equal(events.some(e=>e.type==='limited'),['rejected','assistant','retry','fallback'].includes(mode));
+    if (['rejected','retry'].includes(mode)) assert.equal(events.find(e=>e.type==='limited').resetsAt,1797984060);
+    handle.stop();
+  `], { encoding:'utf8', timeout:10000 });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+});

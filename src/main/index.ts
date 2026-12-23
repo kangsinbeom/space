@@ -32,6 +32,7 @@ function isAction(value: unknown): value is Action {
   if (a.type === 'stopEmployee' || a.type === 'tellEmployee') return ['researcher', 'developer', 'tester', 'reviewer'].includes(String(a.employee)) && (a.type === 'stopEmployee' || (typeof a.text === 'string' && (a.interrupt === undefined || typeof a.interrupt === 'boolean')));
   if (a.type === 'previewRestore') return typeof a.snapshotId === 'string';
   if (a.type === 'confirmRestore') return typeof a.token === 'string' && typeof a.overwrite === 'boolean';
+  if (a.type === 'answerLimit') return typeof a.replyId === 'string' && typeof a.taskId === 'string' && typeof a.useClaude === 'boolean';
   if (a.type === 'answerRecovery') return typeof a.replyId === 'string' && typeof a.resume === 'boolean';
   if (a.type === 'answerPermission') return typeof a.requestId === 'string' && typeof a.allow === 'boolean';
   if (a.type === 'confirmPolicy') {
@@ -70,6 +71,7 @@ else {
       ? { start() { throw new Error(environmentError); } }
       : createEmployeeRunner({ claude: findClaude(env), codex: findCodex(env), env, processes });
     brain = createBrain({ dataDir, runner, now: () => new Date().toISOString() });
+    setInterval(() => brain.act({ type: 'checkRuns' }), 30_000).unref();
     powerMonitor.on('resume', () => { brain.act({ type: 'checkRuns' }); });
     background = createBackground(brain, showWindow, () => window?.hide(), () => processes?.close());
     brain.subscribe(state => { for (const win of BrowserWindow.getAllWindows()) win.webContents.send('office:state', state); });

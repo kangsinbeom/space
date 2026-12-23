@@ -1,6 +1,7 @@
 import { createOffice } from './office.js';
 import { statuses, staff, floorStatus } from './office-state.js';
 import { models, defaultEngine, codexBlocked } from '../../dist/models.js';
+const modelName = model => ({ [models.default]: 'Codex 기본 모델', [models.good]: '좋은 모델', [models.light]: '가벼운 모델' })[model] ?? model;
 const api = window.office;
 const projects = document.querySelector('#projects');
 const conversation = document.querySelector('#conversation');
@@ -90,7 +91,7 @@ function render(next) {
   const tasks = document.querySelector('#tasks'); tasks.replaceChildren();
   for (const task of (project?.replies.find(r => r.status === 'running') ?? project?.replies.findLast(r => r.tasks))?.tasks ?? []) {
     const e = staff.find(e => e.id === task.employee), st = statuses[task.status];
-    tasks.append(element('li', `${staffName(e.id, project)} · ${task.title} · ${task.model} · ${st.symbol} ${st.label}`));
+    tasks.append(element('li', `${staffName(e.id, project)} · ${task.title} · ${modelName(task.model)} · ${st.symbol} ${st.label}`));
   }
   if (!tasks.children.length) tasks.append(element('li', `아직 맡긴 일이 없습니다. ${staffName('leader', project)}에게 말해 보세요.`));
 
@@ -131,17 +132,28 @@ function render(next) {
     for (const [index, task] of (r.tasks ?? []).entries()) {
       const names = { leader: '팀장', researcher: '조사', developer: '개발', tester: '테스트', reviewer: '검토' };
       const statuses = { idle: '대기', running: '작업 중', queued: '차례 기다림', waiting: '허락 기다림', done: '완료', failed: '실패', stopped: '중단됨' };
-      reply.append(element('p', `${index + 1}. ${task.title} · ${names[task.employee]} · ${task.difficulty === 'easy' ? '쉬움' : task.difficulty === 'normal' ? '보통' : '기본'} · ${task.model} · ${statuses[task.status]}`));
+      reply.append(element('p', `${index + 1}. ${task.title} · ${names[task.employee]} · ${task.difficulty === 'easy' ? '쉬움' : task.difficulty === 'normal' ? '보통' : '기본'} · ${modelName(task.model)} · ${statuses[task.status]}`));
       if (task.report) reply.append(element('p', `${task.report.passed ? '통과' : '실패'} · ${task.report.summary}${task.report.problems.length ? '\n' + task.report.problems.join('\n') : ''}`));
     }
     if (r.pausedFiles?.length) reply.append(element('p', `멈춘 지시가 바꾼 파일: ${r.pausedFiles.join(', ')}`));
     if (r.remainingTasks?.length) reply.append(element('p', `이어 갈 작업: ${r.tasks.filter(t => r.remainingTasks.includes(t.id)).map(t => t.title).join(', ')}`));
     if (r.flowNotice) reply.append(element('p', r.flowNotice));
+    for (const task of r.tasks ?? []) if (task.limited) {
+      reply.append(element('p', `Codex 한도가 찼습니다.${task.limited.resetsAt !== undefined ? ` 풀리는 시각: ${new Date(task.limited.resetsAt * 1000).toLocaleString('ko-KR')}` : ''} Claude로 대신할까요, 기다릴까요?`));
+      if (!task.limited.waiting) for (const [label, useClaude] of [['Claude로 대신', true], ['기다리기', false]]) {
+        const button = element('button', label);
+        button.disabled = useClaude && !!state.claudeLimit && !state.claudeLimit.ready;
+        button.addEventListener('click', () => act({ type: 'answerLimit', projectId: project.id, replyId: r.id, taskId: task.id, useClaude }));
+        reply.append(button);
+      }
+    }
+    if (r.limit) reply.append(element('p', `앱 알림 · Claude 한도가 차 모든 프로젝트의 Claude 일을 멈췄습니다.${r.limit.resetsAt !== undefined ? ` 풀리는 시각: ${new Date(r.limit.resetsAt * 1000).toLocaleString('ko-KR')}` : ''}`));
     if (r.recovery) {
-      reply.append(element('p', '멈춤 · 이어서 할까요?'));
+      const waitingLimit = r.limit?.resetsAt !== undefined && !r.limit.ready && !state.claudeLimit?.ready;
+      reply.append(element('p', waitingLimit ? '멈춤 · 한도가 풀리기를 기다립니다.' : '멈춤 · 이어서 할까요?'));
       for (const [label, resume] of [['이어서 하기', true], ['하지 않기', false]]) {
         const button = element('button', label);
-        button.disabled = r.status === 'running';
+        button.disabled = r.status === 'running' || (resume && (waitingLimit || r.tasks?.some(t => t.limited && !t.limited.waiting)));
         button.addEventListener('click', () => act({ type: 'answerRecovery', projectId: project.id, replyId: r.id, resume }));
         reply.append(button);
       }

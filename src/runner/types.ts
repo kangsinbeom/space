@@ -13,6 +13,7 @@ export type Progress =
   | { type: 'activity'; text: string }
   | { type: 'session'; sessionId: string }
   | { type: 'read'; messageId: string }
+  | { type: 'limited'; resetsAt?: number }
   | { type: 'interrupted' }
   | { type: 'done' }
   | { type: 'failed'; reason: string };

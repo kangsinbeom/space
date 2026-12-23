@@ -8,7 +8,7 @@ import type { PlannedTask, Report, Role, Runner, Running, Start } from '../runne
 
 const repairLimit = 2;
 export type EmployeeStatus = 'idle' | 'running' | 'queued' | 'waiting' | 'done' | 'failed' | 'stopped';
-export type Task = PlannedTask & { id: string; model: string; engine?: import('../models.js').Engine; status: EmployeeStatus; text: string; report?: Report; sessionId?: string; messages?: DirectMessage[]; direct?: boolean };
+export type Task = PlannedTask & { id: string; model: string; engine?: import('../models.js').Engine; status: EmployeeStatus; text: string; report?: Report; sessionId?: string; messages?: DirectMessage[]; direct?: boolean; limited?: { id?: string; resetsAt?: number; waiting?: boolean } };
 export type DirectMessage = { id: string; text: string; status: 'delivered' | 'read' };
 export type Employees = Record<Role, { status: EmployeeStatus }>;
 export const idleEmployees = (): Employees => Object.fromEntries(Object.keys(employeeNames).map(role => [role, { status: 'idle' }])) as Employees;
@@ -22,7 +22,7 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
   let handle: Running | undefined, saved: SavedSnapshot | undefined;
   let cancelled = false, planning = !r.phase || r.phase === 'planning', leaderActive = false, saving = false, finished = false;
   const workers = new Set<() => void>();
-  const controls = new Map<Role, { send(id: string, text: string): void; interrupt(text?: string): void }>();
+  const controls = new Map<Role, { send(id: string, text: string): void; interrupt(text?: string): void; answerLimit?(useClaude: boolean): void }>();
   let repairs = r.repairs ?? 0, leaderTurn = 0;
   p.employees = idleEmployees();
   const employees = p.employees;
@@ -67,9 +67,9 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
     }
     if (active()) { r.status = reason ? 'failed' : 'done'; if (reason) r.reason = reason; }
     r.activity = '';
-    employees.leader.status = cancelled ? 'stopped' : reason ? 'failed' : 'done';
-    for (const employee of Object.values(employees)) if (['running', 'waiting', 'queued'].includes(employee.status)) employee.status = 'failed';
-    for (const t of r.tasks ?? []) if (['running', 'waiting', 'queued'].includes(t.status)) t.status = 'failed';
+    employees.leader.status = cancelled || r.recovery ? 'stopped' : reason ? 'failed' : 'done';
+    for (const employee of Object.values(employees)) if (['running', 'waiting', 'queued'].includes(employee.status)) employee.status = r.recovery ? 'stopped' : 'failed';
+    for (const t of r.tasks ?? []) if (['running', 'waiting', 'queued'].includes(t.status)) t.status = r.recovery ? 'stopped' : 'failed';
     if (r.remainingTasks) {
       try { r.pausedFiles = saved ? (await snapshots.preview(saved.id, p.path, p.policy?.secrets ?? [])).files.map(f => f.path) : []; }
       catch { r.flowNotice = '남아 있는 파일 목록을 확인하지 못했습니다.'; }
@@ -96,6 +96,7 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
       const cancel = () => { t.status = 'stopped'; end('사용자가 중단했습니다.'); };
       workers.add(cancel);
       const launch = (prompt: string) => {
+        delete t.limited;
         const turn = ++generation;
         const permissions = access(t.employee, () => !ended && active() && turn === generation);
         report = undefined; ranProgram = false;
@@ -131,7 +132,27 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
             if (event.type === 'read') { const m = t.messages?.find(m => m.id === event.messageId); if (m) m.status = 'read'; }
             if (event.type === 'text') t.text += event.text;
             if (event.type === 'activity') r.activity = `${employeeNames[t.employee]}: ${event.text}`;
-            if (event.type === 'interrupted') { interrupted(); t.status = 'stopped'; end('직원과의 연결이 끊겨 멈췄습니다.'); }
+            if (event.type === 'limited') {
+              workerHandle?.stop(); invalidate(t.employee);
+              t.status = 'stopped'; employees[t.employee].status = 'stopped';
+              if (t.engine === 'codex') {
+                t.limited = { id: randomUUID(), ...(event.resetsAt !== undefined ? { resetsAt: event.resetsAt } : {}) };
+                controls.get(t.employee)!.answerLimit = useClaude => {
+                  if (!t.limited || ended) return;
+                  if (useClaude) {
+                    delete t.limited; delete t.sessionId; t.engine = 'claude'; t.model = selection({ [t.employee]: { engine: 'claude' } }, t.employee, t.difficulty).model;
+                    t.status = 'queued'; employees[t.employee].status = 'queued';
+                    launch(continuation(t.prompt, JSON.stringify({ text: t.text, messages: t.messages })));
+                  } else { t.limited.waiting = true; interrupted(); t.status = 'stopped'; end('Codex 한도가 풀리기를 기다립니다.'); }
+                  publish();
+                };
+                publish(); return;
+              }
+              interrupted(); r.limit = { id: randomUUID(), engine: 'claude', ...(event.resetsAt !== undefined ? { resetsAt: event.resetsAt } : {}) };
+              r.reason = 'Claude 한도가 차 모든 프로젝트의 Claude 일을 멈췄습니다.';
+              end(r.reason);
+            }
+            else if (event.type === 'interrupted') { interrupted(); t.status = 'stopped'; end('직원과의 연결이 끊겨 멈췄습니다.'); }
             else if (event.type === 'done') end();
             else if (event.type === 'failed') end(event.reason);
             else publish();
@@ -251,6 +272,11 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
         if (event.type === 'text') r.text += event.text;
         if (event.type === 'activity') r.activity = event.text;
         if (event.type === 'session') { r.sessionId = event.sessionId; p.sessionId = event.sessionId; }
+        if (event.type === 'limited') {
+          interrupted(); r.limit = { id: randomUUID(), engine: 'claude', ...(event.resetsAt !== undefined ? { resetsAt: event.resetsAt } : {}) };
+          r.reason = 'Claude 한도가 차 모든 프로젝트의 Claude 일을 멈췄습니다.';
+          r.status = 'stopped'; leaderActive = false; handle?.stop(); void finish();
+        }
         if (event.type === 'interrupted') {
           interrupted(); r.status = 'stopped'; leaderActive = false; handle?.stop(); void finish();
         }
@@ -276,7 +302,14 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
       else if (r.phase === 'report') startLeader(`멈췄던 지시의 결과를 모아 보고하세요. 새 계획은 세우지 마세요.\n${JSON.stringify(r.tasks)}`);
       else { r.phase = 'planning'; startLeader(r.prompt); }
     },
+    answerLimit(taskId: string, useClaude: boolean) {
+      const t = r.tasks?.find(t => t.id === taskId && t.limited && !t.limited.waiting);
+      const answer = t && controls.get(t.employee)?.answerLimit;
+      if (!answer) return false;
+      answer(useClaude); return true;
+    },
     direct(role: Role, text?: string, interrupt = false) {
+      if (r.tasks?.some(t => t.employee === role && t.limited)) return false;
       const control = controls.get(role);
       if (!control) {
         if (text === undefined || !saving || !active() || ['queued', 'running', 'waiting'].includes(employees[role].status) || r.tasks!.some(t => t.employee === role && t.status === 'queued')) return false;
