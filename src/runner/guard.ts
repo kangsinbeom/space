@@ -26,7 +26,7 @@ export const pushForm = /^git push( --dry-run)? ([A-Za-z0-9_][\w.-]*) ([A-Za-z0-
 export function decideTool(tool: string, input: Record<string, unknown>, facts: Facts): Decision {
   if (tool === 'mcp__office__plan' && (facts.role ?? 'leader') === 'leader') return decision('allow', '계획 넘기기');
   if (tool === 'mcp__office__question' && (facts.role ?? 'leader') === 'leader') return decision('allow', '사용자에게 되묻기');
-  if (tool === 'mcp__office__report' && ['developer', 'tester'].includes(facts.role ?? 'leader')) return decision('allow', '결과 보고하기');
+  if (tool === 'mcp__office__report' && ['leader', 'developer', 'tester'].includes(facts.role ?? 'leader')) return decision('allow', '결과 보고하기');
   if (tool === 'SandboxNetworkAccess' && ['developer', 'tester'].includes(facts.role ?? '')) return decision('ask', `인터넷에 연결합니다: ${String(input.host ?? '알 수 없는 곳')}`);
   if (tool === 'mcp__office__push' && facts.role === 'developer') {
     if (typeof input.command !== 'string' || !pushForm.test(input.command)) return decision('deny', 'git push 원격 가지 꼴만 할 수 있습니다.');

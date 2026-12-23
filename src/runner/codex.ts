@@ -23,10 +23,10 @@ export function codexArguments(projectPath: string, secrets: string[] = []) {
   return ['app-server', '--disable', 'apps', '--disable', 'plugins', '--disable', 'hooks', '-c', 'mcp_servers={}', '-c', `permissions.${profile}={filesystem={":minimal"="read",${[...entries].map(([p, mode]) => `${JSON.stringify(p)}=${JSON.stringify(mode)}`).join(',')}},network={enabled=false}}`, '-c', `default_permissions="${profile}"`];
 }
 const outputSchema = {
-  type: 'object', properties: { passed: { type: 'boolean' }, summary: { type: 'string' }, problems: { type: 'array', items: { type: 'string' } } },
-  required: ['passed', 'summary', 'problems'], additionalProperties: false,
+  type: 'object', properties: { passed: { type: 'boolean' }, summary: { type: 'string' }, learned: { type: 'string' }, problems: { type: 'array', items: { type: 'string' } } },
+  required: ['passed', 'summary', 'problems', 'learned'], additionalProperties: false,
 };
-const validReport = (v: Report) => v && typeof v.passed === 'boolean' && typeof v.summary === 'string' && !!v.summary.trim() && Array.isArray(v.problems) && v.problems.every(p => typeof p === 'string') && Object.keys(v).every(k => ['passed', 'summary', 'problems'].includes(k));
+const validReport = (v: Report) => v && typeof v.passed === 'boolean' && typeof v.summary === 'string' && !!v.summary.trim() && Array.isArray(v.problems) && v.problems.every(p => typeof p === 'string') && typeof v.learned === 'string' && Object.keys(v).every(k => ['passed', 'summary', 'problems', 'learned'].includes(k));
 function failure(message: string) {
   if (/ENOENT/.test(message)) return 'codex를 찾지 못했습니다. Codex를 설치하고 앱을 다시 열어 주세요.';
   if (/not logged in|login|authenticat|oauth|\b401\b/i.test(message)) return 'Codex에 로그인해야 합니다. 터미널에서 codex를 열어 로그인한 뒤 다시 말해 주세요.';
@@ -117,7 +117,7 @@ export function createCodexRunner({ executable, env, processes }: {
           ...(input.sessionId ? { threadId: input.sessionId } : {}), cwd: input.projectPath,
           permissions: profile, approvalPolicy: 'never', approvalsReviewer: 'user',
           ...(input.model && input.model !== 'default' ? { model: input.model } : {}),
-          developerInstructions: `${input.role === 'researcher' ? '당신은 조사 직원입니다. 다음 직원에게 넘길 짧은 조사 요약을 summary에 적으세요.' : '당신은 검토 직원입니다. 수정 결과를 읽고 통과 여부와 고쳐야 할 문제 목록을 적으세요.'} 파일을 고치거나 네트워크에 연결하지 마세요. 막힌 일을 우회하지 마세요. 한국어로 보고하세요.`,
+          developerInstructions: `${input.role === 'researcher' ? '당신은 조사 직원입니다. 다음 직원에게 넘길 짧은 조사 요약을 summary에 적으세요.' : '당신은 검토 직원입니다. 수정 결과를 읽고 통과 여부와 고쳐야 할 문제 목록을 적으세요.'} 파일을 고치거나 네트워크에 연결하지 마세요. 막힌 일을 우회하지 마세요. 한국어로 보고하세요. learned에는 다음 작업에 필요한 배운 점을 짧게 쓰고 없으면 빈 글을 쓰세요. 비밀값, 개인 키, 토큰, 비밀번호는 남기지 마세요.`,
         });
         if (thread.activePermissionProfile?.id !== profile || thread.activePermissionProfile.extends != null || thread.approvalPolicy !== 'never' || thread.approvalsReviewer !== 'user') throw new Error('읽기 권한과 승인 설정이 요청과 달라 일을 시작하지 않았습니다.');
         threadId = thread.thread.id;

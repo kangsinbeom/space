@@ -31,7 +31,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   } else if (m.id === 103) finish();
 });
 function finish() {
-  const report = { passed: true, summary: '다음 직원에게 넘길 짧은 조사 요약', problems: mode === 'problems' ? ['경계값 문제'] : [] };
+  const report = { passed: true, summary: '다음 직원에게 넘길 짧은 조사 요약', learned: '조사할 때 파일 이름을 먼저 확인한다.', problems: mode === 'problems' ? ['경계값 문제'] : [] };
   send({ method: 'item/completed', params: { item: { type: 'agentMessage', phase: 'commentary', text: '결론 아님' } } });
   send({ method: 'item/completed', params: { item: { type: 'agentMessage', phase: 'final_answer', text: mode === 'invalid' ? '{"passed":true}' : JSON.stringify(report) } } });
   send({ method: 'turn/completed', params: { turn: { status: mode === 'turn-failed' ? 'failed' : 'completed', error: { message: '시험 실패' } } } });

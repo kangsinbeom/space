@@ -68,3 +68,5 @@ dialog::backdrop { background: #0008; }
 #instruction-queue button { color: #39281e; font-size: 12px; padding: 2px 8px; margin: 2px 4px 2px 0; }
 .controls { justify-content: flex-end; gap: 8px; } .controls small { margin-right: auto; }
 .task-panel h3 + p:empty { display: none; } #tasks + h3 { margin-top: 14px; }
+
+#memo-text { display: block; max-height: 45vh; min-height: 120px; }

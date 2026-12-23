@@ -42,8 +42,10 @@ test('#18 연결·요약: stdio 초기화, 전용 프로필·default_permissions
   assert.deepEqual(messages.filter(m => m.method).map(m => m.method), ['initialize', 'initialized', 'account/read', 'thread/start', 'turn/start']);
   const thread = messages.find(m => m.method === 'thread/start').params;
   assert.equal(thread.permissions, 'space-read'); assert.equal(thread.approvalPolicy, 'never'); assert.equal(thread.approvalsReviewer, 'user'); assert.equal(thread.model, undefined); assert.equal(thread.sandbox, undefined);
-  assert.deepEqual(messages.find(m => m.method === 'turn/start').params.outputSchema.required, ['passed', 'summary', 'problems']);
+  assert.deepEqual(messages.find(m => m.method === 'turn/start').params.outputSchema.required, ['passed', 'summary', 'problems', 'learned']);
   assert.match(f.fake.calls.at(-1).input.prompt, /짧은 조사 요약/);
+  assert.equal(f.state().memos.researcher, '조사할 때 파일 이름을 먼저 확인한다.');
+  assert.match(thread.developerInstructions, /비밀값.*남기지 마세요/);
 });
 for (const mode of ['profile', 'approval', 'reviewer', 'extends', 'logged-out']) test(`#18 시작 차단: ${mode}이면 모델 호출 없이 실패 보고`, async t => {
   const f = await fixture(t, mode); f.start(); await waitFor(() => f.fake.calls.length === 2);

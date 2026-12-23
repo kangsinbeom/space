@@ -6,6 +6,7 @@ import type { Preview, SavedSnapshot } from './snapshots.js';
 import { atomicWrite } from '../storage.js';
 import { inspectTool } from '../runner/guard.js';
 import { defaultModels, employeeNames } from '../runner/types.js';
+import { createMemos } from './memos.js';
 import { createFlow, idleEmployees } from './flow.js';
 import type { Task, Employees } from './flow.js';
 import type { Policy, ToolResult, Role } from '../runner/types.js';
@@ -15,14 +16,15 @@ export type Reply = {
   id: string; prompt: string; text: string; activity: string;
   status: 'queued' | 'running' | 'done' | 'failed' | 'stopped'; reason?: string; createdAt: string;
   sessionId?: string; phase?: 'planning' | 'work' | 'report'; repairs?: number; remainingTasks?: string[]; pausedFiles?: string[]; question?: string;
-  tasks?: Task[]; flowNotice?: string; direct?: Role;
+  tasks?: Task[]; flowNotice?: string; direct?: Role; answerTo?: string;
   snapshots?: SavedSnapshot[]; snapshotExcluded?: string[];
 };
 export type Permission = { id: string; replyId: string; employee: string; tool: string; input: Record<string, unknown>; command: string; reason: string; requestedAt: string; answeredAt?: string; answer: 'pending' | 'allow' | 'deny' | 'invalid' };
-export type Project = { id: string; name: string; path: string; sessionId?: string; replies: Reply[]; policy?: Policy; restorePreview?: Preview; snapshotNotice?: string; permissions?: Permission[]; employees?: Employees; instructionQueue?: string[]; queueNotice?: string };
+export type Project = { id: string; name: string; path: string; sessionId?: string; replies: Reply[]; policy?: Policy; restorePreview?: Preview; snapshotNotice?: string; permissions?: Permission[]; employees?: Employees; instructionQueue?: string[]; queueNotice?: string; memos?: Partial<Record<Role, string>> };
 export type State = { projects: Project[]; selectedProjectId?: string };
 export type Action =
   | { type: 'addProject'; path: string }
+  | { type: 'saveMemo'; projectId: string; employee: Role; text: string }
   | { type: 'selectProject'; projectId: string }
   | { type: 'say'; projectId: string; text: string; first?: boolean }
   | { type: 'cancelInstruction'; projectId: string; replyId: string }
@@ -41,11 +43,12 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
   const file = join(dataDir, 'office.json');
   let state: State = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { projects: [] };
   const snapshots = createSnapshots(dataDir, now);
+  const memos = createMemos(dataDir);
   const restoring = new Set<string>();
   const listeners = new Set<(state: State) => void>();
   const waiting = new Map<string, (result: ToolResult) => void>();
   const flows = new Map<string, ReturnType<typeof createFlow>>();
-  const save = () => atomicWrite(file, state);
+  const save = () => atomicWrite(file, { ...state, projects: state.projects.map(({ memos, ...project }) => project) });
   const getState = (): State => structuredClone(state);
   const publish = () => { save(); for (const fn of listeners) fn(getState()); };
   for (const p of state.projects) for (const r of p.replies) if (r.status === 'running') {
@@ -54,6 +57,7 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
   for (const p of state.projects) {
     delete p.restorePreview;
     for (const r of p.replies) if (r.snapshots) r.snapshots = r.snapshots.filter(s => Date.parse(now()) - Date.parse(s.createdAt) < 30 * 86400000);
+    p.memos = Object.fromEntries((Object.keys(employeeNames) as Role[]).map(role => [role, memos.read(p.id, role)]));
     p.employees ??= idleEmployees();
     for (const employee of Object.values(p.employees)) if (['running', 'queued', 'waiting'].includes(employee.status)) employee.status = 'failed';
     for (const reply of p.replies) for (const task of reply.tasks ?? []) if (['running', 'queued', 'waiting'].includes(task.status)) task.status = 'failed';
@@ -121,11 +125,14 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
     finally { restoring.delete(p.id); }
   }
 
+  function saveMemo(p: Project, role: Role, text: string) {
+    (p.memos ??= {})[role] = memos.write(p.id, role, text);
+    publish();
+  }
   function start(p: Project, r: Reply) {
     delete p.restorePreview;
-    if (!r.phase) r.sessionId = p.sessionId;
     r.status = 'running'; r.activity = '답변 준비 중';
-    const flow = createFlow({ p, r, runner, snapshots, access: (role, active) => access(p, r, role, active), publish, invalidate: role => invalidate(p, role), complete: () => {
+    const flow = createFlow({ p, r, runner, snapshots, remember: (role, text) => saveMemo(p, role, [p.memos?.[role], text].filter(Boolean).join('\n')), access: (role, active) => access(p, r, role, active), publish, invalidate: role => invalidate(p, role), complete: () => {
       flows.delete(p.id);
       if (r.status === 'done' && r.question) p.queueNotice = `답을 기다립니다: ${r.question}`;
       else drain(p);
@@ -165,11 +172,15 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
       const dataRelative = relative(folder, realpathSync(dataDir));
       if (!dataRelative || (dataRelative !== '..' && !dataRelative.startsWith('../') && !isAbsolute(dataRelative)))
         return { ok: false, reason: '앱의 저장 폴더를 포함한 폴더는 프로젝트로 추가할 수 없습니다.' };
-      const p: Project = { id: randomUUID(), name: basename(folder), path: folder, replies: [], employees: idleEmployees() };
+      const p: Project = { id: randomUUID(), name: basename(folder), path: folder, replies: [], employees: idleEmployees(), memos: Object.fromEntries(Object.keys(employeeNames).map(role => [role, ''])) };
       state.projects.push(p); state.selectedProjectId = p.id; publish(); return { ok: true };
     }
     const p = state.projects.find(p => p.id === action.projectId);
     if (!p) return { ok: false, reason: '프로젝트를 먼저 골라 주세요.' };
+    if (action.type === 'saveMemo') {
+      if (!Object.hasOwn(employeeNames, action.employee) || typeof action.text !== 'string') return { ok: false, reason: '직원과 메모를 확인해 주세요.' };
+      saveMemo(p, action.employee, action.text); return { ok: true };
+    }
     if (action.type === 'selectProject') { state.selectedProjectId = p.id; publish(); return { ok: true }; }
     if (restoring.has(p.id)) return { ok: false, reason: '파일 상태를 확인하거나 되돌리는 중입니다.' };
     if (action.type === 'previewRestore' || action.type === 'confirmRestore') {
@@ -237,6 +248,7 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
       r.tasks = [{ id: randomUUID(), employee: action.employee, title: r.prompt, prompt: r.prompt, modifiesCode: action.employee === 'developer', model: defaultModels[action.employee], status: 'queued', text: '', direct: true }];
       if (action.employee === 'developer') r.tasks.push({ id: randomUUID(), employee: 'tester', title: '수정 결과 시험', prompt: '수정 결과를 프로그램으로 직접 실행해 시험하세요.', modifiesCode: false, model: defaultModels.tester, status: 'queued', text: '' });
     }
+    if (action.type === 'say' && p.queueNotice) r.answerTo = p.replies.findLast(reply => reply.status === 'done' && reply.question)?.id;
     p.replies.push(r);
     if (action.type === 'say' && action.first) first(p, r);
     else if (active || flows.has(p.id)) { (p.instructionQueue ??= []).push(r.id); publish(); }

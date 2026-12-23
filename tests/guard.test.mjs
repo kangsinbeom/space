@@ -51,6 +51,6 @@ test('실제 바로 가기 차단과 폴더 Grep의 비밀값 제외', t => {
 test('앱이 만든 도구는 맡은 직원만 묻지 않고 쓴다', () => {
   const allowed = (tool, role) => inspectTool('/tmp', `mcp__office__${tool}`, {}, role).decision.allowed;
   for (const tool of ['plan', 'question']) { assert.equal(allowed(tool, 'leader'), true); assert.equal(allowed(tool, 'developer'), false); }
-  for (const role of ['developer', 'tester']) assert.equal(allowed('report', role), true);
-  assert.equal(allowed('report', 'leader'), false);
+  for (const role of ['leader', 'developer', 'tester']) assert.equal(allowed('report', role), true);
+  for (const role of ['researcher', 'reviewer']) assert.equal(allowed('report', role), false);
 });

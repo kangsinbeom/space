@@ -12,6 +12,8 @@ let selectedEmployee = 'leader';
 let historyProject;
 let historyEmployee;
 let clearProject;
+let memoProject;
+let memoEmployee;
 const office = createOffice(document.querySelector('#office-stage'), selectEmployee);
 function selectEmployee(id) { selectedEmployee = id; if (state) render(state); }
 
@@ -173,6 +175,7 @@ function render(next) {
   send.hidden = false; send.textContent = selectedEmployee === 'leader' && running ? '줄 세우기' : '보내기';
   document.querySelector('#first').hidden = selectedEmployee !== 'leader' || !running;
   document.querySelector('#interrupt').hidden = selectedEmployee === 'leader' || !employeeRunning;
+  document.querySelector('#memo-open').disabled = !project;
   document.querySelector('#history-open').disabled = !project;
   document.querySelector('#clear-open').disabled = !project || running;
   renderHistory();
@@ -253,6 +256,21 @@ function renderHistory() {
   if (!content.children.length) content.append(element('p', '아직 대화가 없습니다.'));
   content.parentElement.scrollTop = scroll;
 }
+document.querySelector('#memo-open').addEventListener('click', () => {
+  memoProject = state.selectedProjectId; memoEmployee = selectedEmployee;
+  const project = state.projects.find(p => p.id === memoProject);
+  document.querySelector('#memo-title').textContent = `${staff.find(e => e.id === memoEmployee).name} · 업무 메모`;
+  document.querySelector('#memo-text').value = project.memos?.[memoEmployee] ?? '';
+  document.querySelector('#memo').showModal();
+});
+document.querySelector('#memo-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (await act({ type: 'saveMemo', projectId: memoProject, employee: memoEmployee, text: document.querySelector('#memo-text').value })) document.querySelector('#memo').close();
+});
+document.querySelector('#memo-delete').addEventListener('click', async () => {
+  if (await act({ type: 'saveMemo', projectId: memoProject, employee: memoEmployee, text: '' })) document.querySelector('#memo').close();
+});
+document.querySelector('#memo-close').addEventListener('click', () => document.querySelector('#memo').close());
 document.querySelector('#history-open').addEventListener('click', () => {
   historyProject = state.selectedProjectId; historyEmployee = selectedEmployee;
   document.querySelector('#history-title').textContent = `${staff.find(e => e.id === historyEmployee).name} · 지난 대화`;

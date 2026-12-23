@@ -67,7 +67,7 @@ test('같은 팀장의 진행 중 새 지시는 기다리고 다른 프로젝트
   assert.equal(f.brain.act({ type: 'selectProject', projectId: a }).ok, true);
   assert.equal(f.brain.getState().selectedProjectId, a);
 });
-test('재시작 후 프로젝트·대화·Claude 대화 번호 복구 및 resume', t => {
+test('재시작 후 프로젝트·대화·Claude 대화 번호는 복구하고 다음 작업은 새 대화로 시작', t => {
   const f = fixture(t); const id = f.add(f.a); f.say(id);
   f.fake.calls[0].emit({ type: 'session', sessionId: 'conversation-1' });
   f.fake.calls[0].emit({ type: 'text', text: '기억할 답' }); f.fake.calls[0].emit({ type: 'done' });
@@ -75,7 +75,8 @@ test('재시작 후 프로젝트·대화·Claude 대화 번호 복구 및 resume
   assert.deepEqual(reboot.getState(), before);
   reboot.act({ type: 'say', projectId: id, text: '이어서' });
   const { projectPath, prompt, sessionId, role } = fake.calls[0].input;
-  assert.deepEqual({ projectPath, prompt, sessionId, role }, { projectPath: f.a, prompt: '이어서', sessionId: 'conversation-1', role: 'leader' });
+  assert.equal(projectPath, f.a); assert.match(prompt, /^이어서\n/); assert.equal(sessionId, undefined); assert.equal(role, 'leader');
+  assert.equal(reboot.getState().projects[0].replies[0].sessionId, 'conversation-1');
 });
 test('죽을 때 진행 중이던 답은 중단됨으로 저장하고 글과 대화 번호를 유지', t => {
   const f = fixture(t); const id = f.add(f.a); f.say(id);
@@ -85,7 +86,8 @@ test('죽을 때 진행 중이던 답은 중단됨으로 저장하고 글과 대
   const p = reboot.getState().projects[0];
   assert.equal(p.replies[0].status, 'stopped'); assert.equal(p.replies[0].text, '일부 답');
   assert.equal(JSON.parse(readFileSync(join(f.dataDir, 'office.json'), 'utf8')).projects[0].replies[0].status, 'stopped');
-  reboot.act({ type: 'say', projectId: id, text: '계속' }); assert.equal(fake.calls[0].input.sessionId, 'unfinished');
+  reboot.act({ type: 'say', projectId: id, text: '계속' }); assert.equal(fake.calls[0].input.sessionId, undefined);
+  assert.equal(p.replies[0].sessionId, 'unfinished');
 });
 test('없는 폴더·파일·실제 경로가 같은 바로 가기·저장 폴더 포함 프로젝트 거절', t => {
   const f = fixture(t); const id = f.add(f.a); const link = join(f.root, 'alias'); symlinkSync(f.a, link);

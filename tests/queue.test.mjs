@@ -26,14 +26,15 @@ function fixture(t) {
   });
   return { root, path, dataDir, brain, make, fake, act, state, projectId };
 }
+const instructed = text => `${text}\n\n작업을 마칠 때 report의 learned에 다음 작업에 필요한 배운 점을 짧게 적으세요. 없으면 빈 글을 쓰세요. 비밀값, 개인 키, 토큰, 비밀번호는 남기지 마세요.`;
 for (const ending of ['done', 'failed', 'stopped']) test(`지시 줄: 앞 지시가 ${ending}이면 다음 지시를 순서대로 시작한다`, async t => {
   const f = fixture(t), seen = []; f.brain.subscribe(s => seen.push(s.projects[0]));
   f.act({ type: 'say', text: '첫째' }); f.act({ type: 'say', text: '둘째' }); f.act({ type: 'say', text: '셋째' });
   const p = f.state(); assert.deepEqual(p.instructionQueue.map(id => p.replies.find(r => r.id === id).prompt), ['둘째', '셋째']);
   assert.equal(f.fake.calls.length, 1);
   if (ending === 'stopped') f.act({ type: 'stop' }); else f.fake.calls[0].emit({ type: ending, reason: '실패' });
-  await waitFor(() => f.fake.calls.length === 2); assert.equal(f.fake.calls[1].input.prompt, '둘째');
-  f.fake.calls[1].emit({ type: 'done' }); assert.equal(f.fake.calls[2].input.prompt, '셋째');
+  await waitFor(() => f.fake.calls.length === 2); assert.equal(f.fake.calls[1].input.prompt, instructed('둘째'));
+  f.fake.calls[1].emit({ type: 'done' }); assert.equal(f.fake.calls[2].input.prompt, instructed('셋째'));
   assert.ok(seen.some(p => p.instructionQueue?.length === 2));
 });
 test('기다리는 지시와 순서를 상태에 저장하고 재시작해도 대화와 함께 남긴다', t => {
@@ -46,7 +47,7 @@ test('기다리는 지시를 취소하면 실행하지 않고 다른 지시 순�
   const f = fixture(t); for (const text of ['첫째', '취소할 일', '셋째']) f.act({ type: 'say', text });
   const id = f.state().instructionQueue[0]; assert.equal(f.act({ type: 'cancelInstruction', replyId: id }).ok, true);
   assert.equal(f.act({ type: 'cancelInstruction', replyId: id }).ok, false);
-  f.fake.calls[0].emit({ type: 'done' }); assert.equal(f.fake.calls[1].input.prompt, '셋째');
+  f.fake.calls[0].emit({ type: 'done' }); assert.equal(f.fake.calls[1].input.prompt, instructed('셋째'));
   assert.match(f.state().replies[1].reason, /취소/);
 });
 test('되묻기로 끝나면 다음 지시를 시작하지 않고 알리며 사용자 답을 먼저 처리한다', t => {
@@ -54,8 +55,9 @@ test('되묻기로 끝나면 다음 지시를 시작하지 않고 알리며 사�
   f.fake.calls[0].emit({ type: 'session', sessionId: 'question-session' });
   f.fake.calls[0].input.question('어느 파일인가요?'); f.fake.calls[0].emit({ type: 'done' });
   assert.equal(f.fake.calls.length, 1); assert.match(f.state().queueNotice, /어느 파일/);
-  f.act({ type: 'say', text: 'source.txt입니다' }); assert.equal(f.fake.calls[1].input.sessionId, 'question-session');
-  f.fake.calls[1].emit({ type: 'done' }); assert.equal(f.fake.calls[2].input.prompt, '나중 일');
+  f.act({ type: 'say', text: 'source.txt입니다' }); assert.equal(f.fake.calls[1].input.sessionId, undefined);
+  assert.equal(f.fake.calls[1].input.prompt, instructed('앞서 받은 지시: 고쳐 줘\n확인할 질문: 어느 파일인가요?\n사용자의 답: source.txt입니다'));
+  f.fake.calls[1].emit({ type: 'done' }); assert.equal(f.fake.calls[2].input.prompt, instructed('나중 일'));
 });
 test('먼저 하기는 팀장 대화를 따로 보존하고 중첩해서 멈춘 지시를 역순으로 잇는다', t => {
   const f = fixture(t); f.act({ type: 'say', text: '원래 일' });
@@ -107,6 +109,6 @@ test('멈춘 지시의 되돌리기는 다른 지시가 고친 파일을 충돌�
 test('이미 기다리는 지시를 먼저 골라도 취소한 지시는 시작하지 않는다', t => {
   const f = fixture(t); for (const text of ['첫째', '둘째', '셋째']) f.act({ type: 'say', text });
   const [second, third] = f.state().instructionQueue;
-  f.act({ type: 'firstInstruction', replyId: third }); assert.equal(f.fake.calls[1].input.prompt, '셋째');
-  f.act({ type: 'cancelInstruction', replyId: second }); f.fake.calls[1].emit({ type: 'done' }); assert.equal(f.fake.calls[2].input.prompt, '첫째');
+  f.act({ type: 'firstInstruction', replyId: third }); assert.equal(f.fake.calls[1].input.prompt, instructed('셋째'));
+  f.act({ type: 'cancelInstruction', replyId: second }); f.fake.calls[1].emit({ type: 'done' }); assert.equal(f.fake.calls[2].input.prompt, instructed('첫째'));
 });

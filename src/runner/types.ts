@@ -2,7 +2,7 @@ export type Role = 'leader' | 'researcher' | 'developer' | 'tester' | 'reviewer'
 export const employeeNames: Record<Role, string> = { leader: '팀장', researcher: '조사', developer: '개발', tester: '테스트', reviewer: '검토' };
 export const defaultModels: Record<Role, string> = { leader: 'claude-opus-5-6', developer: 'claude-opus-5-6', tester: 'claude-haiku-5-5', researcher: 'default', reviewer: 'default' };
 export type PlannedTask = { employee: Role; title: string; prompt: string; modifiesCode: boolean };
-export type Report = { passed: boolean; summary: string; problems: string[] };
+export type Report = { passed: boolean; summary: string; problems: string[]; learned?: string };
 export type Progress =
   | { type: 'text'; text: string }
   | { type: 'activity'; text: string }
