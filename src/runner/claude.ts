@@ -1,11 +1,39 @@
 import { createSdkMcpServer, query, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { dirname, join } from 'node:path';
-import { homedir } from 'node:os';
+import { dirname, join, resolve, relative } from 'node:path';
+import { mkdtempSync, rmSync, lstatSync, realpathSync, readdirSync } from 'node:fs';
+import { testOutputPaths } from '../brain/snapshots.js';
+import { defaultModels, employeeNames } from './types.js';
+import { homedir, tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import type { Runner } from './types.js';
 import { inspectTool, pushForm, secretNames } from './guard.js';
 import type { createProcesses } from './processes.js';
+
+// 프로젝트를 cwd로 주면 기본 쓰기 권한이 생기므로 테스트는 별도 임시 폴더에서 시작한다.
+// 결과 폴더가 원본이나 다른 프로젝트를 가리키는 링크라면 쓰기 권한을 열지 않는다.
+export function testWritablePaths(root: string) {
+  return testOutputPaths.map(path => join(root, path)).filter(path => {
+    for (let parent = path; relative(root, parent) !== ''; parent = dirname(parent)) {
+      try { if (lstatSync(parent).isSymbolicLink() || realpathSync(parent) !== parent) return false; }
+      catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return false; }
+    }
+    return true;
+  });
+}
+
+export function testProtectedPaths(root: string) {
+  const paths: string[] = [];
+  function visit(folder: string) {
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const path = join(folder, entry.name), local = relative(root, path);
+      if (testOutputPaths.includes(local) && !entry.isSymbolicLink()) continue;
+      if (testOutputPaths.some(output => output.startsWith(local + '/')) && entry.isDirectory()) visit(path);
+      else paths.push(path);
+    }
+  }
+  visit(root); return paths;
+}
 
 export function friendlyFailure(message: string, who = '팀장'): string {
   if (/not logged in|\/login|authenticat|oauth|invalid api key|\b401\b/i.test(message))
@@ -19,16 +47,24 @@ export function createClaudeRunner({ executable, env, processes }: {
 }): Runner {
   return { start(input, emit) {
     const developer = input.role === 'developer';
-    const inspect = input.inspect ?? ((tool: string, args: Record<string, unknown>) => inspectTool(input.projectPath, tool, args, input.role, input.policy));
+    const tester = input.role === 'tester';
+    const who = employeeNames[input.role ?? 'leader'];
+    const testDirectory = tester ? mkdtempSync(join(tmpdir(), 'space-test-')) : undefined;
+    const inspect = (name: string, args: Record<string, unknown>) => {
+      const result = (input.inspect ?? ((tool, args) => inspectTool(input.projectPath, tool, args, input.role, input.policy)))(name, args);
+      if (!tester || (!result.decision.allowed && result.decision.mode !== 'ask')) return result;
+      if (name === 'Bash') return { ...result, updatedInput: { ...args, command: `cd '${input.projectPath.replaceAll("'", "'\\''")}' && ${args.command}` } };
+      if (name === 'Read') return { ...result, updatedInput: { ...args, file_path: resolve(input.projectPath, String(args.file_path)) } };
+      if (['Grep', 'Glob'].includes(name)) return { ...result, updatedInput: { ...args, ...result.updatedInput, path: resolve(input.projectPath, String(args.path ?? '.')) } };
+      return result;
+    };
     const reply = (text: string) => ({ content: [{ type: 'text' as const, text }] });
-    const office = createSdkMcpServer({ name: 'office', version: '1', tools: [developer
-      ? tool('push', '허락을 받아 원격 저장소에 올립니다. command는 "git push 원격 가지" 꼴입니다.', { command: z.string(), description: z.string() }, async ({ command }) => {
+    const office = createSdkMcpServer({ name: 'office', version: '1', tools: [...(developer ? [tool('push', '허락을 받아 원격 저장소에 올립니다. command는 "git push 원격 가지" 꼴입니다.', { command: z.string(), description: z.string() }, async ({ command }) => {
         if (stopped || !pushForm.test(command)) return reply('올리지 않았습니다.');
         // 로그인 정보는 울타리 안에서 읽을 수 없으므로 허락받은 이 한 가지 꼴만 앱이 실행한다. 저장소의 훅은 부르지 않는다.
         return new Promise(resolve => execFile('git', ['-c', 'core.hooksPath=/dev/null', ...command.split(' ').slice(1)], { cwd: input.projectPath, env: { ...env, GIT_TERMINAL_PROMPT: '0' }, timeout: 120_000, signal: abortController.signal },
           (error, stdout, stderr) => resolve(reply(`${error ? '실패' : '성공'}\n${stdout}${stderr}`))));
-      })
-      : tool('develop', '파일을 고치거나 명령을 실행할 일을 개발 직원 한 명에게 맡기고 결과를 받습니다.', { prompt: z.string() }, async ({ prompt }) => reply(await input.delegate?.(prompt) ?? '개발을 부를 수 없습니다.'))] });
+      })] : []), ...(developer || tester ? [tool('report', '작업의 통과 여부와 짧은 요약, 문제 목록을 보고합니다.', { passed: z.boolean(), summary: z.string(), problems: z.array(z.string()).describe('이번 작업에서 고쳐야 할 문제만. 없으면 빈 목록') }, async value => reply(input.report?.(value) ?? '보고를 받을 수 없습니다.'))] : [tool('plan', '작업 목록을 두뇌에 넘깁니다. 도구는 검사 후 바로 돌아오며 이번 차례가 끝나면 직원들이 시작합니다.', { tasks: z.array(z.object({ employee: z.enum(['leader', 'researcher', 'developer', 'tester', 'reviewer']), title: z.string(), prompt: z.string(), modifiesCode: z.boolean() })) }, async ({ tasks }) => reply(input.plan?.(tasks) ?? '계획을 받을 수 없습니다.'))])] });
     const abortController = new AbortController();
     let child: ReturnType<typeof processes.spawn> | undefined;
     let stopped = false;
@@ -47,25 +83,25 @@ export function createClaudeRunner({ executable, env, processes }: {
         let finished = false;
         let streamedBlock = false;
         for await (const message of query({ prompt: (async function* () { yield { type: 'user' as const, message: { role: 'user' as const, content: input.prompt }, parent_tool_use_id: null }; })(), options: {
-          cwd: input.projectPath, pathToClaudeCodeExecutable: executable, env,
-          model: 'claude-opus-5-6', settingSources: [], strictMcpConfig: true, mcpServers: { office },
-          tools: developer ? ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash'] : ['Read', 'Grep', 'Glob'], permissionMode: 'default', includePartialMessages: true,
+          cwd: testDirectory ?? input.projectPath, pathToClaudeCodeExecutable: executable, env,
+          model: input.model ?? defaultModels[input.role ?? 'leader'], settingSources: [], strictMcpConfig: true, mcpServers: { office },
+          tools: developer ? ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash'] : tester ? ['Read', 'Grep', 'Glob', 'Bash'] : ['Read', 'Grep', 'Glob'], permissionMode: 'default', includePartialMessages: true,
           ...(sessionId ? { resume: sessionId } : {}), abortController,
-          systemPrompt: developer ? '당신은 개발 직원입니다. 맡은 프로젝트 파일을 고치고 시험한 결과를 한국어로 짧게 보고하세요. 명령은 한 번에 하나씩 단순하게 실행하고, 명령 설명(description)에는 왜 필요한지 쉬운 한국어로 적으세요. 원격 저장소에 올릴 때는 Bash 대신 mcp__office__push 도구를 쓰세요. 도구가 거절되면 우회하지 말고 까닭을 보고하세요.' : '당신은 이 프로젝트의 팀장입니다. 한국어로 짧고 쉽게 답하세요. 화면이 마크다운을 그리지 못하므로 별표, 백틱, 표 없이 보통 글로 쓰세요. 프로젝트 파일을 읽어 답할 수 있지만 파일을 고칠 수 없습니다. 파일 수정, 시험, 커밋, 설치, 삭제처럼 고치거나 명령을 실행할 일은 모두 mcp__office__develop 도구로 개발에게 맡기세요. 조심할 일은 앱이 사용자에게 직접 허락을 물으니 미리 묻지 말고 맡기세요. 개발 결과를 받은 뒤 사용자에게 보고하세요. 접근이 막히면 막혔다고 말하세요.',
+          systemPrompt: developer ? '당신은 개발 직원입니다. 맡은 프로젝트 파일을 고치고 mcp__office__report 도구로 통과 여부, 짧은 요약, 문제 목록을 반드시 보고하세요. 명령은 한 번에 하나씩 단순하게 실행하고, 명령 설명(description)에는 왜 필요한지 쉬운 한국어로 적으세요. 원격 저장소에 올릴 때는 Bash 대신 mcp__office__push 도구를 쓰세요. 도구가 거절되면 우회하지 말고 까닭을 보고하세요.' : tester ? `당신은 테스트 직원입니다. 프로젝트는 ${input.projectPath}입니다. Bash는 프로젝트에서 실행됩니다. 프로그램을 직접 실행해 시험하고 mcp__office__report 도구로 통과 여부, 요약, 문제 목록을 반드시 보고하세요. 프로젝트에 이미 있는 시험 명령을 먼저 쓰세요. 이번 작업 때문에 생긴 문제만 problems에 적고, 전부터 있던 상관없는 실패는 summary에만 적으세요. 원본 파일은 어떤 방법으로도 고치지 마세요. 시험 결과물은 ${testOutputPaths.join(', ')} 또는 임시 폴더에만 쓰세요. 명령은 단순하게 실행하고 description에 까닭을 한국어로 적으세요. 거절된 일을 우회하지 마세요.` : '당신은 이 프로젝트의 팀장입니다. 한국어로 짧고 쉽게 답하세요. 화면이 마크다운을 그리지 못하므로 별표, 백틱, 표 없이 보통 글로 쓰세요. 지시가 모호하면 계획 없이 사용자에게 되물으세요. 필요한 직원만 골라 mcp__office__plan 도구로 순서대로 작업 목록(직원, 제목, 시킬 내용, 코드 수정 여부)을 넘기세요. 직원은 developer(개발), tester(테스트)를 쓸 수 있고 researcher(조사), reviewer(검토)는 #18까지 쓸 수 없습니다. 파일을 고치지 않고 읽어서 답할 수 있으면 직접 답하세요. 계획 도구는 바로 돌아옵니다. 계획을 받은 뒤 이번 차례를 끝내면 두뇌가 직원을 부릅니다. 실행 전에 따로 승인을 묻지 마세요. 같은 대화에 직원 결과가 오면 성공과 실패를 정확히 모아 사용자에게 보고하고 새 계획은 세우지 마세요. 접근이 막히면 막혔다고 말하세요.',
           settings: {
             autoMemoryEnabled: false,
             permissions: { deny: secrets.map(p => `Read(/${p})`) },
             sandbox: { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false,
               filesystem: { denyRead: [homedir(), ...secrets],
                 allowRead: [input.projectPath, dirname(dirname(process.execPath)), join(homedir(), '.gitconfig'), join(homedir(), '.npm')],
-                denyWrite: ['config', 'hooks'].map(p => join(input.projectPath, '.git', p)),
-                allowWrite: developer ? [join(homedir(), '.npm')] : [] } },
+                denyWrite: [...['config', 'hooks'].map(p => join(input.projectPath, '.git', p)), ...(tester ? testProtectedPaths(input.projectPath) : [])],
+                allowWrite: developer ? [join(homedir(), '.npm')] : tester ? testWritablePaths(input.projectPath) : [] } },
           },
           hooks: { PreToolUse: [{ hooks: [async hook => {
             if (hook.hook_event_name !== 'PreToolUse') return {};
             const result = inspect(hook.tool_name, hook.tool_input as Record<string, unknown>);
             if (result.decision.allowed) {
-              const tool = ({ Read: '파일 읽는 중', Grep: '파일 찾는 중', Glob: '파일 찾는 중', Edit: '파일 고치는 중', Write: '파일 쓰는 중', Bash: '명령 실행 중', mcp__office__develop: '개발에게 맡기는 중', mcp__office__push: '원격 저장소에 올리는 중' } as Record<string, string>)[hook.tool_name] ?? '작업 중';
+              const tool = ({ Read: '파일 읽는 중', Grep: '파일 찾는 중', Glob: '파일 찾는 중', Edit: '파일 고치는 중', Write: '파일 쓰는 중', Bash: '명령 실행 중', mcp__office__plan: '계획을 넘기는 중', mcp__office__report: '결과를 보고하는 중', mcp__office__push: '원격 저장소에 올리는 중' } as Record<string, string>)[hook.tool_name] ?? '작업 중';
               const target = (hook.tool_input as Record<string, unknown>).command ?? (hook.tool_input as Record<string, unknown>).file_path ?? (hook.tool_input as Record<string, unknown>).path ?? '.';
               emit({ type: 'activity', text: `${tool}: ${target}` });
             }
@@ -104,16 +140,16 @@ export function createClaudeRunner({ executable, env, processes }: {
             finished = true; flush();
             if (message.subtype === 'success' && !message.is_error) emit({ type: 'done' });
             else if (sessionId && lostSession(message.subtype === 'success' ? message.result : message.errors.join('\n'))) return await run(undefined);
-            else emit({ type: 'failed', reason: friendlyFailure(message.subtype === 'success' ? message.result : message.errors.join('\n'), developer ? '개발' : '팀장') });
+            else emit({ type: 'failed', reason: friendlyFailure(message.subtype === 'success' ? message.result : message.errors.join('\n'), who) });
           }
         }
-        if (!finished && !stopped) emit({ type: 'failed', reason: `${developer ? '개발' : '팀장'}과의 연결이 끊겼습니다. 다시 말해 주세요.` });
+        if (!finished && !stopped) emit({ type: 'failed', reason: `${who}과의 연결이 끊겼습니다. 다시 말해 주세요.` });
       } catch (error) {
         flush();
         const reason = error instanceof Error ? error.message : String(error);
         if (!stopped && sessionId && lostSession(reason)) return await run(undefined);
-        if (!stopped) emit({ type: 'failed', reason: friendlyFailure(reason, developer ? '개발' : '팀장') });
-      } finally { if (child) processes.stop(child); }
+        if (!stopped) emit({ type: 'failed', reason: friendlyFailure(reason, who) });
+      } finally { if (child) processes.stop(child); if (testDirectory) rmSync(testDirectory, { recursive: true, force: true }); }
     };
     void run(input.sessionId);
     return { stop };

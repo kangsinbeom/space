@@ -52,12 +52,19 @@ function render(next) {
     user.append(element('strong', '나'), element('p', r.prompt));
     const reply = element('article', '', 'reply');
     reply.append(element('strong', '팀장'), element('p', r.text));
+    for (const [index, task] of (r.tasks ?? []).entries()) {
+      const names = { leader: '팀장', researcher: '조사', developer: '개발', tester: '테스트', reviewer: '검토' };
+      const statuses = { idle: '대기', running: '작업 중', queued: '차례 기다림', waiting: '허락 기다림', done: '완료', failed: '실패' };
+      reply.append(element('p', `${index + 1}. ${task.title} · ${names[task.employee]} · ${task.model} · ${statuses[task.status]}`));
+      if (task.report) reply.append(element('p', `${task.report.passed ? '통과' : '실패'} · ${task.report.summary}${task.report.problems.length ? '\n' + task.report.problems.join('\n') : ''}`));
+    }
+    if (r.flowNotice) reply.append(element('p', r.flowNotice));
     const status = { running: r.activity || '답변 중', done: '끝남', failed: '실패', stopped: '중단됨' }[r.status];
     reply.append(element('small', r.reason ? `${status} · ${r.reason}` : status));
     for (const saved of r.snapshots ?? []) {
       if (r.status === 'running') continue;
       const button = element('button', saved.undo ? '되돌린 것을 다시 되돌리기' : '작업 전으로 되돌리기');
-      button.disabled = project.replies.some(r => r.status === 'running') || ['running', 'waiting'].includes(project.developer?.status);
+      button.disabled = project.replies.some(r => r.status === 'running') || Object.values(project.employees ?? {}).some(employee => ['running', 'waiting'].includes(employee.status));
       button.addEventListener('click', () => act({ type: 'previewRestore', projectId: project.id, snapshotId: saved.id }));
       reply.append(button);
     }
@@ -99,13 +106,15 @@ function render(next) {
     label.append(checkbox, document.createTextNode('작업 뒤 고친 파일도 덮어쓰거나 삭제합니다.'));
     if (conflicts.length) card.append(label);
     const confirm = element('button', '확인하고 되돌리기');
-    const busy = project.replies.some(r => r.status === 'running') || ['running', 'waiting'].includes(project.developer?.status);
+    const busy = project.replies.some(r => r.status === 'running') || Object.values(project.employees ?? {}).some(employee => ['running', 'waiting'].includes(employee.status));
     confirm.disabled = busy || !preview.files.some(f => !f.blocked) || !!conflicts.length;
     checkbox.addEventListener('change', () => { confirm.disabled = busy || !checkbox.checked; });
     confirm.addEventListener('click', () => { confirm.disabled = true; act({ type: 'confirmRestore', projectId: project.id, token: preview.token, overwrite: checkbox.checked }).then(ok => { if (!ok) confirm.disabled = busy || (!!conflicts.length && !checkbox.checked); }); });
     card.append(confirm); conversation.append(card);
   }
-  if (project?.developer) conversation.append(element('p', `개발 · ${{ running: '작업 중', waiting: '허락 기다림', done: '완료', failed: '실패' }[project.developer.status]}`));
+  for (const [role, employee] of Object.entries(project?.employees ?? {})) {
+    conversation.append(element('p', `${{ leader: '팀장', researcher: '조사', developer: '개발', tester: '테스트', reviewer: '검토' }[role]} · ${{ idle: '대기', running: '작업 중', queued: '차례 기다림', waiting: '허락 기다림', done: '완료', failed: '실패' }[employee.status]}`));
+  }
   const running = !!project?.replies.some(r => r.status === 'running');
   message.disabled = !project || running; send.disabled = !project || running;
   stop.hidden = !running; send.hidden = running;

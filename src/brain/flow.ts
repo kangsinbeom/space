@@ -1,0 +1,199 @@
+import { randomUUID } from 'node:crypto';
+import type { Project, Reply } from './index.js';
+import { changedSources, sourceState } from './snapshots.js';
+import type { createSnapshots, SavedSnapshot } from './snapshots.js';
+import { defaultModels, employeeNames } from '../runner/types.js';
+import type { PlannedTask, Report, Role, Runner, Running, Start } from '../runner/types.js';
+
+const repairLimit = 2;
+export type EmployeeStatus = 'idle' | 'running' | 'queued' | 'waiting' | 'done' | 'failed';
+export type Task = PlannedTask & { id: string; model: string; status: EmployeeStatus; text: string; report?: Report };
+export type Employees = Record<Role, { status: EmployeeStatus }>;
+export const idleEmployees = (): Employees => Object.fromEntries(Object.keys(employeeNames).map(role => [role, { status: 'idle' }])) as Employees;
+
+export function createFlow({ p, r, runner, snapshots, access, publish, invalidate, complete }: {
+  p: Project; r: Reply; runner: Runner; snapshots: ReturnType<typeof createSnapshots>;
+  access(role: Role, active: () => boolean): Pick<Start, 'inspect' | 'authorize'>;
+  publish(): void; invalidate(): void; complete(): void;
+}) {
+  let handle: Running | undefined, saved: SavedSnapshot | undefined;
+  let cancelled = false, planning = true, leaderActive = false, saving = false, finished = false;
+  let settleWorker: (() => void) | undefined;
+  let repairs = 0, leaderTurn = 0;
+  p.employees = idleEmployees();
+  const employees = p.employees;
+  const active = () => !cancelled && r.status === 'running';
+  const task = (value: PlannedTask): Task => ({ ...value, id: randomUUID(), model: defaultModels[value.employee], status: 'queued', text: '' });
+  const addedTest = () => task({ employee: 'tester', title: '수정 결과 시험', prompt: '앞선 수정 결과를 프로그램으로 직접 실행해 시험하세요. 원본 파일을 고치지 말고 report로 결론을 남기세요.', modifiesCode: false });
+  function plan(values: PlannedTask[]) {
+    if (!active() || !planning || !leaderActive) return '지금은 계획을 받을 수 없습니다.';
+    if (r.tasks) return '이미 계획을 받았습니다. 이번 계획을 마친 뒤 다시 지시해 주세요.';
+    if (!p.policy) return '프로젝트의 세 목록을 먼저 확인해 주세요.';
+    if (!Array.isArray(values) || !values.length) return '작업을 하나 이상 적어 주세요.';
+    for (const value of values) {
+      if (!value || !Object.hasOwn(employeeNames, value.employee) || typeof value.title !== 'string' || !value.title.trim() || typeof value.prompt !== 'string' || !value.prompt.trim() || typeof value.modifiesCode !== 'boolean') return '직원, 제목, 시킬 내용, 코드 수정 여부를 확인해 주세요.';
+      if (value.employee === 'researcher' || value.employee === 'reviewer') return `${employeeNames[value.employee]} 직원은 #18 구현 뒤 맡길 수 있습니다.`;
+      if (value.employee === 'leader') return '팀장은 작업을 맡는 대신 계획과 최종 보고를 담당합니다.';
+      if (value.employee !== 'developer' && value.modifiesCode) return '파일 수정은 개발 직원만 맡을 수 있습니다.';
+    }
+    const tasks: Task[] = [];
+    let needsTest = false;
+    for (const value of values) {
+      tasks.push(task(structuredClone(value)));
+      if (value.modifiesCode) needsTest = true;
+      if (value.employee === 'tester') needsTest = false;
+    }
+    if (needsTest) tasks.push(addedTest());
+    r.tasks = tasks;
+    for (const t of tasks) employees[t.employee].status = 'queued';
+    publish(); return '계획을 받았습니다. 이번 차례를 마치면 순서대로 바로 시작합니다.';
+  }
+  async function finish(reason?: string) {
+    if (finished) return;
+    finished = true; leaderActive = false; invalidate();
+    if (saved) {
+      try { await snapshots.finish(saved.id, p.path); }
+      catch (e) { p.snapshotNotice = `작업 뒤 파일 상태를 기록하지 못했습니다. 되돌릴 때 모든 변경을 다시 확인합니다: ${e instanceof Error ? e.message : String(e)}`; }
+    }
+    if (active()) { r.status = reason ? 'failed' : 'done'; if (reason) r.reason = reason; }
+    r.activity = '';
+    employees.leader.status = cancelled || reason ? 'failed' : 'done';
+    for (const employee of Object.values(employees)) if (['running', 'waiting', 'queued'].includes(employee.status)) employee.status = 'failed';
+    for (const t of r.tasks ?? []) if (['running', 'waiting', 'queued'].includes(t.status)) t.status = 'failed';
+    complete(); publish();
+  }
+  async function worker(t: Task): Promise<Report> {
+    t.status = 'running'; employees[t.employee].status = 'running'; r.activity = `${employeeNames[t.employee]}이 작업 중`; publish();
+    let before: Awaited<ReturnType<typeof sourceState>> | undefined;
+    try { if (t.employee === 'tester') before = await sourceState(p.path, p.policy!.secrets); }
+    catch (e) {
+      const result = { passed: false, summary: `시험 전 원본 상태를 확인하지 못했습니다: ${String(e)}`, problems: ['원본 상태 확인 실패'] };
+      t.report = result; t.status = 'failed'; employees[t.employee].status = 'failed'; publish(); return result;
+    }
+    if (!active()) return { passed: false, summary: '사용자가 중단했습니다.', problems: [] };
+    let report: Report | undefined, ranProgram = false;
+    const result = await new Promise<Report>(resolve => {
+      let ended = false;
+      const end = (reason?: string) => {
+        if (ended) return; ended = true; handle?.stop(); invalidate();
+        resolve(reason ? { passed: false, summary: reason, problems: [reason] } : report ?? { passed: false, summary: 'report 보고 없이 끝났습니다.', problems: ['직원 결과 보고가 없습니다.'] });
+      };
+      settleWorker = () => end('사용자가 중단했습니다.');
+      const permissions = access(t.employee, () => !ended && active());
+      try {
+        const started = runner.start({ projectPath: p.path, prompt: `${t.prompt}\n\n앞선 작업 결과:\n${JSON.stringify((r.tasks ?? []).filter(other => other.report).map(other => ({ title: other.title, report: other.report })))}`, role: t.employee, model: t.model, policy: structuredClone(p.policy!), ...permissions,
+          inspect(tool, args) {
+            const result = permissions.inspect!(tool, args);
+            if (tool === 'Bash' && result.decision.allowed) ranProgram = true;
+            // 계획에는 수정이 없다고 했어도 실제로 고치면 테스트를 넣는다.
+            if (['Edit', 'Write'].includes(tool) && result.decision.allowed && !t.modifiesCode) {
+              t.modifiesCode = true;
+              const index = r.tasks!.indexOf(t);
+              if (!r.tasks!.slice(index + 1).some(other => other.employee === 'tester')) { r.tasks!.splice(index + 1, 0, addedTest()); employees.tester.status = 'queued'; publish(); }
+            }
+            return result;
+          },
+          authorize: async (tool, args, signal) => {
+            const result = await permissions.authorize!(tool, args, signal);
+            if (tool === 'Bash' && result.allowed) ranProgram = true;
+            return result;
+          },
+          report(value) {
+            if (ended || !active()) return '끝나거나 중단된 작업입니다.';
+            if (!value || typeof value.passed !== 'boolean' || typeof value.summary !== 'string' || !value.summary.trim() || !Array.isArray(value.problems) || value.problems.some(p => typeof p !== 'string')) return '통과 여부, 요약, 문제 목록을 확인해 주세요.';
+            report = structuredClone(value); return '보고를 받았습니다.';
+          },
+        }, event => {
+          if (ended || !active()) return;
+          if (event.type === 'text') t.text += event.text;
+          if (event.type === 'activity') r.activity = `${employeeNames[t.employee]}: ${event.text}`;
+          if (event.type === 'done') end();
+          else if (event.type === 'failed') end(event.reason);
+          else publish();
+        });
+        handle = started;
+        if (!active()) started.stop();
+      } catch (e) { end(e instanceof Error ? e.message : String(e)); }
+    });
+    settleWorker = undefined;
+    if (t.employee === 'tester') {
+      if (!ranProgram) { result.passed = false; result.problems.push('프로그램을 직접 실행한 기록이 없습니다.'); }
+      try {
+        const changes = changedSources(before!, await sourceState(p.path, p.policy!.secrets));
+        if (changes.length) { result.passed = false; result.problems.push(`테스트 직원이 원본 파일을 변경했습니다: ${changes.join(', ')}`); }
+      } catch (e) { result.passed = false; result.problems.push(`시험 뒤 원본 상태 확인 실패: ${String(e)}`); }
+    }
+    // 개발의 문제 목록은 참고 사항일 수 있으나, 테스트가 찾은 문제는 통과로 치지 않는다.
+    if (t.employee === 'tester' && result.problems.length) result.passed = false;
+    t.report = result; t.status = result.passed ? 'done' : 'failed'; employees[t.employee].status = t.status;
+    publish(); return result;
+  }
+  async function execute() {
+    employees.leader.status = 'queued'; r.activity = '작업 전 파일을 저장하는 중'; saving = true; publish();
+    try {
+      const result = await snapshots.save(p.path, p.policy!.secrets);
+      saved = result.saved; (r.snapshots ??= []).push(saved); r.snapshotExcluded = result.excluded; publish();
+      if (!active()) return;
+      for (let index = 0; index < r.tasks!.length && active(); index++) {
+        const t = r.tasks![index];
+        const result = await worker(t);
+        if (!active()) break;
+        if (result.passed) continue;
+        const developer = r.tasks!.slice(0, index).findLast(t => t.employee === 'developer' && t.modifiesCode);
+        if (t.employee === 'tester' && developer && repairs < repairLimit) {
+          repairs++;
+          const fix = task({ employee: 'developer', title: `문제 고치기 ${repairs}`, prompt: `${developer.prompt}\n\n테스트가 찾은 문제를 고치세요:\n${result.summary}\n${result.problems.join('\n')}`, modifiesCode: true });
+          const retest = task({ employee: 'tester', title: '다시 시험', prompt: t.prompt, modifiesCode: false });
+          r.tasks!.splice(index + 1, 0, fix, retest); employees.developer.status = 'queued'; employees.tester.status = 'queued'; publish();
+        } else {
+          r.flowNotice = t.employee === 'tester' && repairs >= repairLimit
+            ? `다시 고치기 ${repairLimit}번 뒤에도 해결하지 못해 멈췄습니다. 선택지: 범위를 줄여 다시 지시하거나, 사용자가 직접 확인하거나, 지시 전으로 되돌릴 수 있습니다.`
+            : '작업이 실패해 남은 작업을 멈췄습니다. 실패 원인을 확인해 다시 지시하거나 지시 전으로 되돌릴 수 있습니다.';
+          for (const remaining of r.tasks!.slice(index + 1)) remaining.status = 'failed';
+          break;
+        }
+      }
+    } catch (e) {
+      p.snapshotNotice = `작업 전 파일을 저장하지 못해 개발을 시작하지 않았습니다: ${e instanceof Error ? e.message : String(e)}`;
+      r.flowNotice = p.snapshotNotice;
+      for (const t of r.tasks ?? []) t.status = 'failed';
+    } finally {
+      saving = false;
+      if (!active()) { void finish(); return; }
+    }
+    for (const role of Object.keys(employees) as Role[]) if (role !== 'leader' && employees[role].status === 'queued') employees[role].status = 'failed';
+    planning = false;
+    r.text += r.text ? '\n\n' : '';
+    startLeader(`같은 사용자 지시의 작업을 마쳤습니다. 아래 결과를 모아 사용자에게 한국어로 짧게 보고하세요. 실패를 성공이라고 말하지 말고, 멈춘 이유와 선택지도 알려 주세요. 새 계획을 세우지 마세요.\n${JSON.stringify({ notice: r.flowNotice, tasks: r.tasks?.map(({ title, employee, model, status, report }) => ({ title, employee, model, status, report })) })}`);
+  }
+  function startLeader(prompt: string) {
+    const turn = ++leaderTurn;
+    leaderActive = true; employees.leader.status = 'running'; r.activity = planning ? '팀장이 계획을 준비하는 중' : '팀장이 결과를 보고하는 중'; publish();
+    const permissions = access('leader', () => leaderActive && active() && turn === leaderTurn);
+    try {
+      const started = runner.start({ projectPath: p.path, prompt, sessionId: p.sessionId, role: 'leader', model: defaultModels.leader, ...permissions, plan: values => turn === leaderTurn ? plan(values) : '끝난 차례입니다.' }, event => {
+        if (!active() || !leaderActive || turn !== leaderTurn) return;
+        if (event.type === 'text') r.text += event.text;
+        if (event.type === 'activity') r.activity = event.text;
+        if (event.type === 'session') p.sessionId = event.sessionId;
+        if (event.type === 'done' || event.type === 'failed') {
+          leaderActive = false; handle?.stop(); invalidate();
+          if (event.type === 'done' && planning && r.tasks) { void execute(); }
+          else void finish(event.type === 'failed' ? event.reason : undefined);
+        }
+        publish();
+      });
+      if (leaderActive) handle = started;
+      if (cancelled) started.stop();
+    } catch (e) { void finish(e instanceof Error ? e.message : '팀장을 시작하지 못했습니다.'); }
+  }
+  return {
+    start() { startLeader(r.prompt); },
+    stop() {
+      cancelled = true; leaderActive = false; handle?.stop(); settleWorker?.();
+      for (const employee of Object.values(employees)) if (['queued', 'running', 'waiting'].includes(employee.status)) employee.status = 'failed';
+      for (const t of r.tasks ?? []) if (['queued', 'running', 'waiting'].includes(t.status)) t.status = 'failed';
+      if (!saving) void finish();
+    },
+  };
+}

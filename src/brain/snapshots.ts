@@ -30,13 +30,13 @@ async function hash(path: string) {
   for await (const chunk of createReadStream(path)) digest.update(chunk);
   return digest.digest('hex');
 }
-async function scan(root: string, secrets: string[], destination?: string) {
+async function scan(root: string, secrets: string[], destination?: string, outputs: string[] = []) {
   const entries: Tree = Object.create(null), excluded: string[] = [];
   if (!(await lstat(root)).isDirectory()) throw new Error('프로젝트 폴더가 바뀌었습니다. 원래 폴더를 확인해 주세요.');
   async function visit(folder: string, prefix = '') {
     for (const item of (await readdir(folder)).sort()) {
       const path = prefix ? join(prefix, item) : item;
-      if (excludedPath(path, secrets)) { excluded.push(path); continue; }
+      if (excludedPath(path, secrets) || outputs.some(output => path === output || path.startsWith(output + sep))) { excluded.push(path); continue; }
       const source = join(root, path), target = destination && join(destination, path);
       const stat = await lstat(source);
       const mode = stat.mode & 0o777;
@@ -56,6 +56,17 @@ async function scan(root: string, secrets: string[], destination?: string) {
   }
   await visit(root);
   return { entries, excluded };
+}
+
+// 시험 결과 폴더만 원본 비교에서 뺀다. 링크는 따라가지 않고 링크 자체의 변경을 검사한다.
+// shortcut: <사용자 미확인> 프로젝트 안 임시 결과물은 아래 폴더 이름으로 한정한다.
+export const testOutputPaths = ['dist', 'coverage', '.pytest_cache', 'node_modules/.cache', 'tmp', '.tmp'];
+export async function sourceState(root: string, secrets: string[]) {
+  const { entries } = await scan(root, await expandedSecrets(root, secrets), undefined, testOutputPaths);
+  return entries;
+}
+export function changedSources(before: Tree, after: Tree) {
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(path => !same(before[path], after[path])).sort();
 }
 
 export function createSnapshots(dataDir: string, now: () => string) {

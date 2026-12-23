@@ -1,4 +1,5 @@
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import type { Role } from './types.js';
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 
 // 비밀값 이름은 이 목록에서만 정한다. 예시 파일 예외도 여기서 적용한다.
@@ -14,7 +15,7 @@ const inside = (root: string, target: string) => {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 };
 const secretPath = (path: string) => path.split(sep).some(isSecret);
-export type Facts = { root: string; requested: string; real: string | null; role?: 'leader' | 'developer'; policy?: import('./types.js').Policy };
+export type Facts = { root: string; requested: string; real: string | null; role?: Role; policy?: import('./types.js').Policy };
 export type Decision = { allowed: boolean; reason: string; mode?: 'allow' | 'ask' | 'deny' };
 const decision = (mode: 'allow' | 'ask' | 'deny', reason: string): Decision => ({ allowed: mode === 'allow', mode, reason });
 const matches = (value: string, pattern: string) => new RegExp('^' + pattern.split('*').map(p => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$', 'i').test(value);
@@ -23,14 +24,15 @@ const listedSecret = (root: string, target: string, secrets: string[]) => secret
 export const pushForm = /^git push( --dry-run)? ([A-Za-z0-9_][\w.-]*) ([A-Za-z0-9_][\w./-]*)$/;
 // 파일 시스템을 읽지 않는 판정. 실제 경로 확인은 호출자가 먼저 한다.
 export function decideTool(tool: string, input: Record<string, unknown>, facts: Facts): Decision {
-  if (tool === 'mcp__office__develop' && facts.role !== 'developer') return decision('allow', '개발에게 맡기기');
-  if (tool === 'SandboxNetworkAccess' && facts.role === 'developer') return decision('ask', `인터넷에 연결합니다: ${String(input.host ?? '알 수 없는 곳')}`);
+  if (tool === 'mcp__office__plan' && (facts.role ?? 'leader') === 'leader') return decision('allow', '계획 넘기기');
+  if (tool === 'mcp__office__report' && ['developer', 'tester'].includes(facts.role ?? 'leader')) return decision('allow', '결과 보고하기');
+  if (tool === 'SandboxNetworkAccess' && ['developer', 'tester'].includes(facts.role ?? '')) return decision('ask', `인터넷에 연결합니다: ${String(input.host ?? '알 수 없는 곳')}`);
   if (tool === 'mcp__office__push' && facts.role === 'developer') {
     if (typeof input.command !== 'string' || !pushForm.test(input.command)) return decision('deny', 'git push 원격 가지 꼴만 할 수 있습니다.');
     const result = decideCommand(input, facts);
     return result.mode === 'ask' ? decision('ask', '원격 저장소에 올립니다.') : result;
   }
-  if (tool === 'Bash' && facts.role === 'developer') return decideCommand(input, facts);
+  if (tool === 'Bash' && ['developer', 'tester'].includes(facts.role ?? '')) return decideCommand(input, facts);
   if (!['Read', 'Grep', 'Glob', ...(facts.role === 'developer' ? ['Edit', 'Write'] : [])].includes(tool)) return { allowed: false, reason: '파일을 읽고 찾는 도구만 쓸 수 있습니다.' };
   if (tool === 'Glob' && (typeof input.pattern !== 'string' || isAbsolute(input.pattern) || input.pattern.includes('..')))
     return { allowed: false, reason: 'Glob은 프로젝트 안의 상대 경로만 쓸 수 있습니다.' };
@@ -49,11 +51,11 @@ export function decideTool(tool: string, input: Record<string, unknown>, facts: 
 // rg는 심볼릭 링크를 따라가지 않는다. 폴더 검색에서는 .env.example 같은 예시 파일도 함께 빠진다(직접 읽기는 된다).
 const anyCase = (name: string) => name.replace(/[a-z]/g, c => `[${c}${c.toUpperCase()}]`);
 export const secretExclusion = `!**/{${secretNames.map(anyCase).join(',')}}`;
-export function inspectTool(root: string, tool: string, input: Record<string, unknown>, role: 'leader' | 'developer' = 'leader', policy?: import('./types.js').Policy) {
+export function inspectTool(root: string, tool: string, input: Record<string, unknown>, role: Role = 'leader', policy?: import('./types.js').Policy) {
   if (policy) policy = { ...policy, secrets: [...policy.secrets, ...policy.secrets.flatMap(p => {
     try { return [relative(root, realpathSync(resolve(root, p)))]; } catch { return []; }
   })] };
-  if (['Bash', 'SandboxNetworkAccess', 'mcp__office__develop', 'mcp__office__push'].includes(tool)) {
+  if (['Bash', 'SandboxNetworkAccess', 'mcp__office__plan', 'mcp__office__report', 'mcp__office__push'].includes(tool)) {
     const result = decideTool(tool, input, { root, requested: root, real: root, role, policy });
     // 직원이 적은 까닭을 앱의 판정과 함께 보여 준다.
     if (result.mode === 'ask' && typeof input.description === 'string' && input.description.trim()) result.reason = `${input.description.trim()} (${result.reason})`;

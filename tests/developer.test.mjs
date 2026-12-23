@@ -4,6 +4,7 @@ import { mkdtempSync, realpathSync, mkdirSync, writeFileSync, readFileSync, syml
 import { tmpdir } from 'node:os';
 import { join, matchesGlob } from 'node:path';
 import { createBrain } from '../dist/brain/index.js';
+import { startDevelopment, finishDevelopment, development, waitSaved, waitIdle } from './work-helpers.mjs';
 import { createFakeRunner } from '../dist/runner/fake.js';
 
 // 파일 검색 도구의 동작만 흉내 낸다. 비밀값 판정은 두뇌가 넘긴 검색 조건을 따른다.
@@ -29,7 +30,7 @@ function grep(args) {
 
 async function fixture(t, confirm = true) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'space-developer-')));
-  t.after(async () => { brain.act({ type: 'stop', projectId: id }); await result; rmSync(root, { recursive: true, force: true }); });
+  t.after(async () => { brain.act({ type: 'stop', projectId: id }); await result; await waitIdle(brain, id); await waitSaved(dataDir, () => brain.getState().projects[0]); rmSync(root, { recursive: true, force: true }); });
   const own = join(root, 'project'), other = join(root, 'other'), dataDir = join(root, 'data');
   mkdirSync(own); mkdirSync(other);
   writeFileSync(join(own, 'note.txt'), 'before'); writeFileSync(join(own, '.env'), 'fake');
@@ -46,7 +47,7 @@ async function fixture(t, confirm = true) {
   if (confirm) assert.equal(act(confirmation).ok, true);
   act({ type: 'say', text: '파일을 고치고 시험해 줘' });
   const leader = fake.calls[0];
-  const result = leader.input.delegate('note.txt를 고쳐 줘');
+  const result = startDevelopment(brain, fake, leader, 'note.txt를 고쳐 줘');
   if (confirm) await waitFor(() => fake.calls.length === 2);
   const developer = fake.calls[1];
   const project = () => brain.getState().projects[0];
@@ -60,18 +61,19 @@ test('합격 1: 팀장은 읽기만 하고 개발 한 명의 수정·읽기·시
   assert.equal(f.leader.input.role, 'leader'); assert.equal(f.developer.input.role, 'developer');
   assert.equal((await f.leader.use('Edit', { file_path: 'note.txt' })).allowed, false);
   assert.equal((await f.leader.use('Bash', { command: 'npm test' })).allowed, false);
-  assert.equal((await f.leader.use('mcp__office__develop', { prompt: '수정' })).allowed, true);
-  assert.equal((await f.developer.use('mcp__office__develop', { prompt: '수정' })).allowed, false);
-  assert.match(await f.leader.input.delegate('겹친 수정'), /이미 작업/); assert.equal(f.fake.calls.length, 2);
+  assert.equal((await f.leader.use('mcp__office__plan', { tasks: development('수정') })).allowed, false);
+  assert.equal((await f.developer.use('mcp__office__plan', { prompt: '수정' })).allowed, false);
+  assert.match(f.leader.input.plan(development('겹친 수정')), /계획을 받을 수 없|끝난 차례/); assert.equal(f.fake.calls.length, 2);
   for (const tool of ['Read', 'Grep', 'Glob']) assert.equal((await f.developer.use(tool, { file_path: 'note.txt', path: 'note.txt', pattern: '*.txt' })).allowed, true);
   assert.equal((await f.developer.use('Edit', { file_path: 'note.txt' }, () => writeFileSync(join(f.own, 'note.txt'), 'after'))).allowed, true);
   assert.equal((await f.developer.use('Write', { file_path: 'new/fresh.txt' }, () => { mkdirSync(join(f.own, 'new')); writeFileSync(join(f.own, 'new/fresh.txt'), 'new'); })).allowed, true);
   for (const command of ['npm test', 'npm run typecheck', 'node --test', 'cat note.txt', 'cat note.txt | wc -l', 'ls && pwd', 'git -C . status', 'npm --prefix . test', "find . -name '*.txt'", 'cat note.txt; echo ok', "bash -c 'cat note.txt'", '/bin/cat note.txt']) assert.equal((await f.developer.use('Bash', { command })).allowed, true, command);
   assert.equal(readFileSync(join(f.own, 'note.txt'), 'utf8'), 'after');
   assert.equal(readFileSync(join(f.own, 'new/fresh.txt'), 'utf8'), 'new'); assert.deepEqual(f.requests(), []);
-  f.developer.emit({ type: 'text', text: '수정과 시험 완료' }); f.developer.emit({ type: 'done' });
+  f.developer.emit({ type: 'text', text: '수정과 시험 완료' }); finishDevelopment(f.developer, '수정과 시험 완료');
   assert.match(await f.result, /수정과 시험 완료/);
-  f.leader.emit({ type: 'text', text: '개발이 고쳤고 시험을 통과했습니다.' }); f.leader.emit({ type: 'done' });
+  f.fake.calls.at(-1).emit({ type: 'text', text: '개발이 고쳤고 시험을 통과했습니다.' }); f.fake.calls.at(-1).emit({ type: 'done' });
+  await waitSaved(f.dataDir, f.project);
   assert.equal(f.project().replies[0].status, 'done'); assert.match(f.project().replies[0].text, /시험을 통과/);
 });
 
@@ -90,7 +92,7 @@ for (const command of asks) test(`합격 2·7: 허락 전 실행 안 됨 — ${c
   const request = f.requests()[0];
   assert.equal(request.employee, '개발'); assert.equal(request.tool, 'Bash'); assert.equal(request.command, command);
   assert.ok(request.reason); assert.ok(request.requestedAt); assert.equal(request.input.description, '맡은 작업에 필요한 실행');
-  assert.equal(f.project().developer.status, 'waiting');
+  assert.equal(f.project().employees.developer.status, 'waiting');
   assert.equal(f.answer(true).ok, true); assert.equal((await pending).allowed, true); assert.equal(existsSync(marker), true);
 });
 
@@ -153,10 +155,10 @@ test('합격 8: 세 목록을 직접 확인하기 전 개발 차단, 읽기 대�
   assert.equal(f.act({ type: 'confirmPolicy', policy, confirmed: { paid: true, services: false, secrets: true } }).ok, false);
   assert.equal(f.act({ ...f.confirmation, policy }).ok, true);
   f.act({ type: 'say', text: '개발에게 맡겨 줘' });
-  const result = f.fake.calls[1].input.delegate('수정'); await waitFor(() => f.fake.calls.length === 3); assert.equal(f.fake.calls.length, 3);
+  const result = startDevelopment(f.brain, f.fake, f.fake.calls[1], '수정'); await waitFor(() => f.fake.calls.length === 3); assert.equal(f.fake.calls.length, 3);
   assert.equal((await f.fake.calls[2].use('Read', { file_path: '.env' })).allowed, false);
   assert.equal(f.act(f.confirmation).ok, false);
-  f.fake.calls[2].emit({ type: 'done' }); await result;
+  finishDevelopment(f.fake.calls[2]); await result;
   assert.equal(readdirSync(f.own).includes('office.json'), false);
 });
 
@@ -167,7 +169,7 @@ test('합격 9: 재시작한 뒤 기다리던 허락은 무효이며 다시 허�
   const fake = createFakeRunner(); const reboot = f.make(fake.runner);
   const project = reboot.getState().projects[0];
   assert.equal(project.permissions[0].answer, 'invalid'); assert.ok(project.permissions[0].answeredAt);
-  assert.equal(project.developer.status, 'failed'); assert.equal(project.replies[0].status, 'stopped');
+  assert.equal(project.employees.developer.status, 'failed'); assert.equal(project.replies[0].status, 'stopped');
   assert.equal(reboot.act({ type: 'answerPermission', projectId: f.id, requestId: id, allow: true }).ok, false);
   assert.equal(fake.calls.length, 0); assert.equal(ran, false);
 });
@@ -183,12 +185,12 @@ test('중단하면 개발도 중단하고 허락 대기를 무효로 돌려주�
 
 test('기존 office.json의 대화를 잃지 않고 목록 확인을 새로 받는다', async t => {
   const f = await fixture(t, false); f.leader.emit({ type: 'text', text: '기존 답' }); f.leader.emit({ type: 'done' });
-  const project = f.project(); delete project.policy; delete project.permissions; delete project.developer;
+  const project = f.project(); delete project.policy; delete project.permissions; delete project.employees;
   writeFileSync(join(f.dataDir, 'office.json'), JSON.stringify({ projects: [project], selectedProjectId: f.id }));
   const fake = createFakeRunner(); const reboot = f.make(fake.runner);
   assert.equal(reboot.getState().projects[0].replies[0].text, '기존 답');
   reboot.act({ type: 'say', projectId: f.id, text: '계속' });
-  void fake.calls[0].input.delegate('수정'); assert.equal(fake.calls.length, 1);
+  void startDevelopment(reboot, fake, fake.calls[0], '수정'); assert.equal(fake.calls.length, 1);
 });
 
 test('파일 도구가 실제로 쓰는 경로 필드를 검사하고 Glob의 비밀값 이름도 차단', async t => {
@@ -214,7 +216,7 @@ test('허락 대기 중 실행기가 중단되면 무효로 전달하고 개발 
   const pending = f.developer.input.authorize('Bash', { command: 'git push' }, abort.signal);
   abort.abort(); assert.equal((await pending).allowed, false); assert.equal(f.requests()[0].answer, 'invalid');
   f.developer.emit({ type: 'failed', reason: '샌드박스를 켤 수 없습니다.' });
-  assert.match(await f.result, /샌드박스/); assert.equal(f.project().developer.status, 'failed');
+  assert.match(await f.result, /샌드박스/); assert.equal(f.project().employees.developer.status, 'failed');
   assert.equal((await f.developer.input.authorize('Bash', { command: 'git push' })).allowed, false);
 });
 
@@ -239,13 +241,13 @@ test('비밀값 목록이 바로 가기를 가리켜도 원래 파일과 폴더 
   symlinkSync(join(f.own, 'note.txt'), join(f.own, 'private-link'));
   f.act({ ...f.confirmation, policy: { paid: [], services: [], secrets: ['private-link'] } });
   f.act({ type: 'say', text: '개발에게 맡겨 줘' });
-  const result = f.fake.calls[1].input.delegate('수정'); await waitFor(() => f.fake.calls.length === 3); const developer = f.fake.calls[2];
+  const result = startDevelopment(f.brain, f.fake, f.fake.calls[1], '수정'); await waitFor(() => f.fake.calls.length === 3); const developer = f.fake.calls[2];
   assert.equal((await developer.use('Read', { file_path: 'note.txt' })).allowed, false);
   let output = '';
   await developer.use('Grep', { pattern: 'before', glob: '**/*' }, args => {
     output = grep(args);
   });
-  assert.equal(output, ''); developer.emit({ type: 'done' }); await result;
+  assert.equal(output, ''); finishDevelopment(developer); await result;
 });
 
 for (const command of ['npm test 2>&1 | tail -20', 'npm test; echo "exit=$?"', 'cd src && ls 2>/dev/null', 'python3 -m pytest -q']) test(`평범한 시험 명령은 묻지 않는다: ${command}`, async t => {

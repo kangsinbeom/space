@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createBrain } from '../dist/brain/index.js';
+import { startDevelopment, finishDevelopment, waitSaved, waitIdle } from './work-helpers.mjs';
 import { createFakeRunner } from '../dist/runner/fake.js';
 
 async function fixture(t) {
@@ -25,7 +26,7 @@ async function fixture(t) {
   const confirm = secrets => act({ type: 'confirmPolicy', policy: { paid: [], services: [], secrets }, confirmed: { paid: true, services: true, secrets: true } });
   confirm([]);
   let pending;
-  t.after(async () => { act({ type: 'stop' }); if (pending) await pending; await rm(root, { recursive: true, force: true }); });
+  t.after(async () => { act({ type: 'stop' }); if (pending) await pending; await waitIdle(brain, id); await waitSaved(dataDir, state); await rm(root, { recursive: true, force: true }); });
   async function begin() {
     assert.equal(act({ type: 'say', text: '고쳐 줘' }).ok, true);
     const leader = fake.calls.at(-1);
@@ -33,13 +34,13 @@ async function fixture(t) {
     const ready = new Promise(resolve => { started = resolve; });
     const start = fake.runner.start;
     fake.runner.start = (input, emit) => { const handle = start(input, emit); if (input.role === 'developer') started(fake.calls.at(-1)); return handle; };
-    pending = leader.input.delegate('파일 수정');
+    pending = startDevelopment(brain, fake, leader, '파일 수정');
     const developer = await ready;
     fake.runner.start = start;
     return { leader, developer, result: pending };
   }
   async function end(work) {
-    work.developer.emit({ type: 'done' }); await work.result; work.leader.emit({ type: 'done' });
+    finishDevelopment(work.developer); await work.result; fake.calls.at(-1).emit({ type: 'done' }); await waitIdle(brain, id); await waitSaved(dataDir, state);
     return state().replies.at(-1).snapshots.at(-1).id;
   }
   async function preview(snapshotId) {
@@ -47,7 +48,7 @@ async function fixture(t) {
     return state().restorePreview;
   }
   const restore = (preview, overwrite = false) => act({ type: 'confirmRestore', token: preview.token, overwrite });
-  return { root, project, dataDir, outside, act, state, confirm, begin, end, preview, restore, boot, clock(value) { date = value; }, get fake() { return fake; } };
+  return { root, project, dataDir, outside, get brain() { return brain; }, act, state, confirm, begin, end, preview, restore, boot, clock(value) { date = value; }, get fake() { return fake; } };
 }
 const content = path => readFile(path, 'utf8');
 const absent = async path => assert.rejects(lstat(path), { code: 'ENOENT' });
@@ -64,8 +65,9 @@ test('합격1·8: 개발 시작 전에 앱 폴더에 실제 파일 저장 완료
   await writeFile(join(f.dataDir, 'snapshots'), '저장 실패용 일반 파일');
   f.act({ type: 'say', text: '다시' });
   const count = f.fake.calls.length;
-  assert.match(await f.fake.calls.at(-1).input.delegate('수정'), /저장하지 못해 개발을 시작하지 않았/);
-  assert.equal(f.fake.calls.length, count); assert.equal(f.state().developer.status, 'failed');
+  assert.match(await startDevelopment(f.brain, f.fake, f.fake.calls.at(-1), '수정'), /저장하지 못해 개발을 시작하지 않았/);
+  assert.equal(f.fake.calls.length, count + 1); assert.equal(f.state().employees.developer.status, 'failed');
+  f.fake.calls.at(-1).emit({ type: 'done' }); await waitIdle(f.brain, f.state().id); await waitSaved(f.dataDir, f.state);
   assert.match(f.state().snapshotNotice, /저장하지 못/);
 });
 
@@ -223,7 +225,7 @@ test('합격6: 앱 전용 폴더의 30일 지난 상태만 정리, 지난 목록
 test('비동기 저장 도중 중단하면 개발을 시작하지 않음', async t => {
   const f = await fixture(t); await writeFile(join(f.project, 'note'), 'before');
   f.act({ type: 'say', text: '수정' });
-  const result = f.fake.calls[0].input.delegate('수정');
+  const result = startDevelopment(f.brain, f.fake, f.fake.calls[0], '수정');
   assert.equal(f.fake.calls.length, 1); assert.equal(f.act({ type: 'stop' }).ok, true);
   assert.match(await result, /중단/); assert.equal(f.fake.calls.length, 1); assert.equal(await content(join(f.project, 'note')), 'before');
 });
