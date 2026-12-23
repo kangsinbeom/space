@@ -16,7 +16,10 @@ function isAction(value: unknown): value is Action {
   if (!value || typeof value !== 'object') return false;
   const a = value as Record<string, unknown>;
   if (a.type === 'addProject') return typeof a.path === 'string';
+  if (a.type === 'setEmployeeLimit') return typeof a.limit === 'number';
   if (typeof a.projectId !== 'string') return false;
+  if (a.type === 'renameEmployee') return ['leader', 'researcher', 'developer', 'tester', 'reviewer'].includes(String(a.employee)) && typeof a.name === 'string';
+  if (a.type === 'removeProject') return true;
   if (a.type === 'cancelInstruction' || a.type === 'firstInstruction') return typeof a.replyId === 'string';
   if (a.type === 'clearHistory') return typeof a.confirmed === 'boolean';
   if (a.type === 'stopEmployee' || a.type === 'tellEmployee') return ['researcher', 'developer', 'tester', 'reviewer'].includes(String(a.employee)) && (a.type === 'stopEmployee' || (typeof a.text === 'string' && (a.interrupt === undefined || typeof a.interrupt === 'boolean')));

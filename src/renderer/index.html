@@ -9,15 +9,15 @@
   <script src="./app.js" type="module"></script>
 </head>
 <body>
-  <aside><h1>Space</h1><button id="add">폴더로 프로젝트 추가</button><nav id="projects" aria-label="프로젝트"></nav></aside>
+  <aside><h1>Space</h1><div class="elevator"><strong>엘리베이터</strong><nav id="projects" aria-label="엘리베이터 층 고르기"></nav></div><div class="building-controls"><button id="add">폴더로 프로젝트 추가</button><button id="settings-open">설정</button><button id="remove-project" disabled>목록에서 빼기</button></div></aside>
   <main>
     <header><h2 id="title">프로젝트를 추가해 주세요</h2><p>우리 팀의 작은 사무실</p></header>
     <section id="office-stage" aria-label="작업실, 라운지, 탕비실 픽셀 사무실">
       <div class="office-world"><canvas aria-hidden="true"></canvas><span class="room-label work-label">작업실</span><span class="room-label lounge-label">라운지</span><span class="room-label pantry-label">탕비실</span></div>
     </section>
     <div id="employees" aria-label="직원 상태와 선택"></div>
-    <div class="deck"><section class="task-panel"><h3>진행 중인 일</h3><ul id="tasks"></ul><h3>기다리는 지시</h3><p id="queue-notice" role="status"></p><ol id="instruction-queue"></ol></section><section class="dialogue">
-    <div class="dialogue-heading"><h3 id="employee-title">밤비 · 팀장</h3><button id="memo-open" type="button" disabled>업무 메모</button><button id="history-open" type="button" disabled>지난 대화</button><button id="clear-open" type="button" disabled>기록 지우기</button><button id="permission-notice" type="button" aria-live="polite" hidden></button></div>
+    <div class="deck"><section class="task-panel"><h3>진행 중인 일</h3><ul id="tasks"></ul><h3 id="queue-title" hidden>기다리는 지시</h3><p id="queue-notice" role="status"></p><ol id="instruction-queue"></ol></section><section class="dialogue">
+    <div class="dialogue-heading"><h3 id="employee-title">밤비 · 팀장</h3><button id="rename-open" type="button" disabled>이름 바꾸기</button><button id="memo-open" type="button" disabled>업무 메모</button><button id="history-open" type="button" disabled>지난 대화</button><button id="clear-open" type="button" disabled>기록 지우기</button><button id="permission-notice" type="button" aria-live="polite" hidden></button></div>
     <details id="policy-panel" hidden>
       <summary>개발 작업 전 프로젝트 목록 확인</summary>
       <form id="policy-form">
@@ -41,6 +41,9 @@
     </form>
     </section></div>
   </main>
+  <dialog id="settings"><h3>설정</h3><form id="settings-form"><label for="employee-limit">동시에 일하는 직원 (팀장 포함)</label><select id="employee-limit"><option value="1">1명</option><option value="2">2명</option><option value="3">3명</option><option value="4">4명</option><option value="5">5명</option></select><button type="submit">저장</button><button id="settings-close" type="button">닫기</button></form></dialog>
+  <dialog id="rename"><h3>직원 이름 바꾸기</h3><form id="rename-form"><label for="employee-name">이 팀에서 부를 이름 (1~12자)</label><input id="employee-name" required><p id="rename-error" role="alert"></p><button type="submit">저장</button><button id="rename-close" type="button">닫기</button></form></dialog>
+  <dialog id="remove-confirm"><h3>프로젝트를 목록에서 뺄까요?</h3><p>프로젝트 폴더와 파일은 그대로 둡니다.</p><button id="remove-cancel" type="button">취소</button><button id="remove-confirmed" type="button">목록에서 빼기</button></dialog>
   <dialog id="memo"><h3 id="memo-title">업무 메모</h3><form id="memo-form"><label for="memo-text">다음 작업에서 참고할 기록</label><textarea id="memo-text" rows="8"></textarea><p>비밀값은 남기지 마세요. 오래된 줄과 같은 내용은 저장할 때 정리됩니다.</p><button type="submit">저장</button><button id="memo-delete" type="button">지우기</button><button id="memo-close" type="button">닫기</button></form></dialog>
   <dialog id="history"><h3 id="history-title">지난 대화</h3><section id="history-content"></section><button id="history-close" type="button">닫기</button></dialog>
   <dialog id="clear-confirm"><h3>기록을 지울까요?</h3><p>이 프로젝트의 모든 직원 대화와 작업 기록, 되돌리기용 저장 상태도 함께 지워집니다. 지운 기록은 되살릴 수 없습니다.</p><button id="clear-cancel" type="button">취소</button><button id="clear-confirmed" type="button">모두 지우기</button></dialog>

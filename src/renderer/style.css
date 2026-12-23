@@ -4,7 +4,7 @@
 body { margin: 0; height: 100vh; background: #2b1c15; color: var(--text); display: flex; flex-direction: column; font-size: 13px; }
 aside { min-height: 50px; flex-shrink: 0; display: flex; align-items: center; gap: 14px; padding: 7px 18px; background: var(--panel); border-bottom: 1px solid var(--line); }
 h1 { margin: 0; font-size: 20px; letter-spacing: -1px; }
-button, textarea { font: inherit; color: inherit; }
+button, textarea, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; padding: 6px 10px; border: 1px solid var(--line); background: var(--bg); border-radius: 5px; }
 button:hover { border-color: var(--accent); }
 button:disabled { opacity: .5; cursor: default; }
@@ -70,3 +70,22 @@ dialog::backdrop { background: #0008; }
 .task-panel h3 + p:empty { display: none; } #tasks + h3 { margin-top: 14px; }
 
 #memo-text { display: block; max-height: 45vh; min-height: 120px; }
+
+.elevator { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; padding: 5px 8px; border: 3px solid #806c56; background: #cfbfa7; border-radius: 6px; }
+.elevator > strong { flex-shrink: 0; }
+#projects { flex: 1; max-height: 66px; overflow: auto; }
+#projects button { flex-shrink: 0; white-space: pre-line; border-left: 4px solid var(--floor-color); color: var(--floor-color); max-width: 180px; }
+.building-controls { display: flex; flex-wrap: wrap; gap: 4px; max-width: 230px; flex-shrink: 0; }
+#office-stage { position: relative; }
+#office-stage::before, #office-stage::after { content: ''; position: absolute; top: 0; bottom: 0; width: 0; z-index: 3; background: repeating-linear-gradient(90deg, #887c6a, #b8ad99 24px, #887c6a 48px); transition: width 180ms ease-in-out; pointer-events: none; }
+#office-stage::before { left: 0; border-right: 1px solid #42382b; }
+#office-stage::after { right: 0; border-left: 1px solid #42382b; }
+#office-stage.doors-closed::before, #office-stage.doors-closed::after { width: 50%; }
+#settings-form, #rename-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding-top: 12px; }
+#employee-name, #employee-limit { color: var(--text); background: var(--bg); padding: 6px; max-width: 100%; }
+#rename-error { color: #a52626; }
+@media (prefers-reduced-motion: reduce) { #office-stage::before, #office-stage::after { transition: none; } }
+.building-controls { flex-wrap: nowrap; max-width: none; } .building-controls button { white-space: nowrap; font-size: 12px; padding: 5px 9px; }
+aside { padding-block: 4px; } .elevator { padding: 3px 8px; } #projects button { line-height: 1.35; padding-block: 3px; font-size: 12px; }
+#projects { display: flex; flex-wrap: nowrap; min-width: 0; gap: 6px; overflow-x: auto; overflow-y: hidden; }
+@media (max-height: 700px) { #office-stage { min-height: 198px; } #projects button { padding-block: 1px; } }

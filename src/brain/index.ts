@@ -10,7 +10,7 @@ import { createMemos } from './memos.js';
 import { createFlow, idleEmployees } from './flow.js';
 import type { Task, Employees } from './flow.js';
 import type { Policy, ToolResult, Role } from '../runner/types.js';
-import type { Runner } from '../runner/types.js';
+import type { Runner, Running } from '../runner/types.js';
 
 export type Reply = {
   id: string; prompt: string; text: string; activity: string;
@@ -20,10 +20,14 @@ export type Reply = {
   snapshots?: SavedSnapshot[]; snapshotExcluded?: string[];
 };
 export type Permission = { id: string; replyId: string; employee: string; tool: string; input: Record<string, unknown>; command: string; reason: string; requestedAt: string; answeredAt?: string; answer: 'pending' | 'allow' | 'deny' | 'invalid' };
-export type Project = { id: string; name: string; path: string; sessionId?: string; replies: Reply[]; policy?: Policy; restorePreview?: Preview; snapshotNotice?: string; permissions?: Permission[]; employees?: Employees; instructionQueue?: string[]; queueNotice?: string; memos?: Partial<Record<Role, string>> };
-export type State = { projects: Project[]; selectedProjectId?: string };
+const initialNames: Record<Role, string> = { leader: '밤비', researcher: '부엉', developer: '토리', tester: '깡총', reviewer: '나비' };
+export type Project = { employeeNames?: Record<Role, string>; id: string; name: string; path: string; sessionId?: string; replies: Reply[]; policy?: Policy; restorePreview?: Preview; snapshotNotice?: string; permissions?: Permission[]; employees?: Employees; instructionQueue?: string[]; queueNotice?: string; memos?: Partial<Record<Role, string>> };
+export type State = { projects: Project[]; selectedProjectId?: string; employeeLimit: number };
 export type Action =
   | { type: 'addProject'; path: string }
+  | { type: 'setEmployeeLimit'; limit: number }
+  | { type: 'renameEmployee'; projectId: string; employee: Role; name: string }
+  | { type: 'removeProject'; projectId: string }
   | { type: 'saveMemo'; projectId: string; employee: Role; text: string }
   | { type: 'selectProject'; projectId: string }
   | { type: 'say'; projectId: string; text: string; first?: boolean }
@@ -41,7 +45,8 @@ export type Result = { ok: true } | { ok: false; reason: string };
 
 export function createBrain({ dataDir, runner, now }: { dataDir: string; runner: Runner; now: () => string }) {
   const file = join(dataDir, 'office.json');
-  let state: State = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { projects: [] };
+  let state: State = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { projects: [], employeeLimit: 3 };
+  state.employeeLimit ??= 3;
   const snapshots = createSnapshots(dataDir, now);
   const memos = createMemos(dataDir);
   const restoring = new Set<string>();
@@ -55,6 +60,7 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
     r.status = 'stopped'; r.activity = ''; r.reason = '앱이 닫혀 답변이 중단되었습니다.';
   }
   for (const p of state.projects) {
+    p.employeeNames ??= { ...initialNames };
     delete p.restorePreview;
     for (const r of p.replies) if (r.snapshots) r.snapshots = r.snapshots.filter(s => Date.parse(now()) - Date.parse(s.createdAt) < 30 * 86400000);
     p.memos = Object.fromEntries((Object.keys(employeeNames) as Role[]).map(role => [role, memos.read(p.id, role)]));
@@ -64,6 +70,73 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
     for (const request of p.permissions ?? []) if (request.answer === 'pending') { request.answer = 'invalid'; request.answeredAt = now(); }
   }
   save();
+
+  // 실행기 시작과 허락 답 전달만 줄 세운다. 실행기의 실제 정지는 가정하지 않는다.
+  const permissionSeats = new Map<string, { pause(): void; resume(run: () => void, cancel: () => void): void }>();
+  const occupied = new Set<object>();
+  const seatQueue: { owner: object; run(): void }[] = [];
+  let drainingSeats = false;
+  function drainSeats() {
+    if (drainingSeats) return;
+    drainingSeats = true;
+    try {
+      while (occupied.size < state.employeeLimit && seatQueue.length) {
+        const next = seatQueue.shift()!;
+        occupied.add(next.owner); next.run();
+      }
+    } finally { drainingSeats = false; }
+  }
+  function limitedRunner(p: Project, r: Reply): Runner {
+    return { start(input, emit) {
+      const owner = {}, role = input.role!, key = `${p.id}:${role}`;
+      let closed = false, handle: Running | undefined;
+      const pendingAnswers: { run(): void; cancel(): void }[] = [];
+      const messages: [string, string][] = [];
+      const status = (value: 'queued' | 'running') => {
+        p.employees![role].status = value;
+        r.activity = `${employeeNames[role]}이 ${value === 'queued' ? '차례를 기다리는 중' : '작업 중'}`;
+        const task = r.tasks?.find(t => t.employee === role && ['queued', 'running', 'waiting'].includes(t.status));
+        if (task) task.status = value;
+        publish();
+      };
+      const release = () => { occupied.delete(owner); drainSeats(); };
+      const enter = (run: () => void) => {
+        if (closed) return;
+        seatQueue.push({ owner, run() { if (!closed) { status('running'); run(); } } });
+        status('queued');
+        drainSeats();
+      };
+      const stop = () => {
+        if (closed) return;
+        closed = true;
+        for (let i = seatQueue.length - 1; i >= 0; i--) if (seatQueue[i].owner === owner) seatQueue.splice(i, 1);
+        if (permissionSeats.get(key) === seat) permissionSeats.delete(key);
+        for (const answer of pendingAnswers.splice(0)) answer.cancel();
+        handle?.stop(); release();
+      };
+      const resume = (run: () => void, cancel: () => void) => {
+        if (closed) { cancel(); return; }
+        if (occupied.has(owner)) { status('running'); run(); return; }
+        pendingAnswers.push({ run, cancel });
+        if (pendingAnswers.length === 1) enter(() => { for (const answer of pendingAnswers.splice(0)) answer.run(); });
+      };
+      const seat = { pause: release, resume };
+      enter(() => {
+        permissionSeats.set(key, seat);
+        try {
+          const started = runner.start(input, event => {
+            if (closed) return;
+            if (event.type === 'done' || event.type === 'failed') stop();
+            emit(event);
+          });
+          handle = started;
+          if (closed) started.stop();
+          else for (const [id, text] of messages) started.send(id, text);
+        } catch (e) { stop(); emit({ type: 'failed', reason: e instanceof Error ? e.message : String(e) }); }
+      });
+      return { stop, send(id, text) { if (closed) return; if (handle) handle.send(id, text); else messages.push([id, text]); } };
+    } };
+  }
 
   function invalidate(p: Project, role?: Role) {
     for (const request of p.permissions ?? []) if (request.answer === 'pending' && (!role || request.employee === employeeNames[role])) {
@@ -86,12 +159,18 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
       if (decision.allowed || decision.mode !== 'ask') return decision;
       const request: Permission = { id: randomUUID(), replyId: r.id, employee: employeeNames[role], tool, input: structuredClone(input), command: typeof input.command === 'string' ? input.command : JSON.stringify(input), reason: decision.reason, requestedAt: now(), answer: 'pending' };
       return new Promise(resolve => {
-        const finish = (result: ToolResult) => { signal?.removeEventListener('abort', abort); resolve(result); };
+        const seat = permissionSeats.get(`${p.id}:${role}`)!;
+        const finish = (result: ToolResult) => {
+          const deliver = (value: ToolResult) => { signal?.removeEventListener('abort', abort); resolve(signal?.aborted ? { allowed: false, reason: '실행이 중단되었습니다.' } : value); };
+          if (r.status === 'running' && isActive())
+            seat.resume(() => deliver(result), () => deliver({ allowed: false, reason: '중단된 작업입니다.' }));
+          else deliver(result);
+        };
         const abort = () => {
           if (request.answer !== 'pending') return;
           request.answer = 'invalid'; request.answeredAt = now(); waiting.delete(request.id);
-          p.employees![role].status = 'running';
-          const task = r.tasks?.find(t => t.employee === role && t.status === 'waiting'); if (task) task.status = 'running'; publish();
+          p.employees![role].status = 'queued';
+          const task = r.tasks?.find(t => t.employee === role && t.status === 'waiting'); if (task) task.status = 'queued'; publish();
           finish({ allowed: false, reason: '실행이 중단되어 허락 요청이 무효가 되었습니다.' });
         };
         waiting.set(request.id, finish);
@@ -99,7 +178,7 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
         (p.permissions ??= []).push(request);
         p.employees![role].status = 'waiting';
         const task = r.tasks?.find(t => t.employee === role && t.status === 'running'); if (task) task.status = 'waiting';
-        r.activity = `${employeeNames[role]}이 허락을 기다리는 중`; publish();
+        r.activity = `${employeeNames[role]}이 허락을 기다리는 중`; seat.pause(); publish();
       });
     } };
   }
@@ -132,7 +211,7 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
   function start(p: Project, r: Reply) {
     delete p.restorePreview;
     r.status = 'running'; r.activity = '답변 준비 중';
-    const flow = createFlow({ p, r, runner, snapshots, remember: (role, text) => saveMemo(p, role, [p.memos?.[role], text].filter(Boolean).join('\n')), access: (role, active) => access(p, r, role, active), publish, invalidate: role => invalidate(p, role), complete: () => {
+    const flow = createFlow({ p, r, runner: limitedRunner(p, r), snapshots, remember: (role, text) => saveMemo(p, role, [p.memos?.[role], text].filter(Boolean).join('\n')), access: (role, active) => access(p, r, role, active), publish, invalidate: role => invalidate(p, role), complete: () => {
       flows.delete(p.id);
       if (r.status === 'done' && r.question) p.queueNotice = `답을 기다립니다: ${r.question}`;
       else drain(p);
@@ -161,6 +240,10 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
   }
 
   function act(action: Action): Result | Promise<Result> {
+    if (action.type === 'setEmployeeLimit') {
+      if (!Number.isInteger(action.limit) || action.limit < 1 || action.limit > 5) return { ok: false, reason: '동시에 일할 직원은 1~5명으로 골라 주세요.' };
+      state.employeeLimit = action.limit; drainSeats(); publish(); return { ok: true };
+    }
     if (action.type === 'addProject') {
       let folder: string;
       try {
@@ -172,17 +255,28 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
       const dataRelative = relative(folder, realpathSync(dataDir));
       if (!dataRelative || (dataRelative !== '..' && !dataRelative.startsWith('../') && !isAbsolute(dataRelative)))
         return { ok: false, reason: '앱의 저장 폴더를 포함한 폴더는 프로젝트로 추가할 수 없습니다.' };
-      const p: Project = { id: randomUUID(), name: basename(folder), path: folder, replies: [], employees: idleEmployees(), memos: Object.fromEntries(Object.keys(employeeNames).map(role => [role, ''])) };
+      const p: Project = { id: randomUUID(), name: basename(folder), path: folder, replies: [], employees: idleEmployees(), employeeNames: { ...initialNames }, memos: Object.fromEntries(Object.keys(employeeNames).map(role => [role, ''])) };
       state.projects.push(p); state.selectedProjectId = p.id; publish(); return { ok: true };
     }
     const p = state.projects.find(p => p.id === action.projectId);
     if (!p) return { ok: false, reason: '프로젝트를 먼저 골라 주세요.' };
+    if (action.type === 'renameEmployee') {
+      const name = action.name.trim();
+      if (!Object.hasOwn(employeeNames, action.employee) || !name || [...name].length > 12) return { ok: false, reason: '직원 이름은 1~12자로 적어 주세요.' };
+      (p.employeeNames ??= { ...initialNames })[action.employee] = name; publish(); return { ok: true };
+    }
     if (action.type === 'saveMemo') {
       if (!Object.hasOwn(employeeNames, action.employee) || typeof action.text !== 'string') return { ok: false, reason: '직원과 메모를 확인해 주세요.' };
       saveMemo(p, action.employee, action.text); return { ok: true };
     }
     if (action.type === 'selectProject') { state.selectedProjectId = p.id; publish(); return { ok: true }; }
     if (restoring.has(p.id)) return { ok: false, reason: '파일 상태를 확인하거나 되돌리는 중입니다.' };
+    if (action.type === 'removeProject') {
+      if (flows.has(p.id) || p.replies.some(r => r.status === 'running') || p.instructionQueue?.length) return { ok: false, reason: '일을 마치거나 기다리는 지시를 취소한 뒤 빼 주세요.' };
+      state.projects = state.projects.filter(project => project.id !== p.id);
+      if (state.selectedProjectId === p.id) state.selectedProjectId = state.projects[0]?.id;
+      publish(); return { ok: true };
+    }
     if (action.type === 'previewRestore' || action.type === 'confirmRestore') {
       if (p.replies.some(r => r.status === 'running') || flows.has(p.id)) return { ok: false, reason: '작업을 마치거나 중단한 뒤 되돌려 주세요.' };
       return restore(p, action);
@@ -205,10 +299,10 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
       if (!request || !settle) return { ok: false, reason: '이미 답했거나 무효가 된 허락 요청입니다.' };
       request.answer = action.allow ? 'allow' : 'deny'; request.answeredAt = now(); waiting.delete(request.id);
       const role = (Object.keys(employeeNames) as Role[]).find(role => employeeNames[role] === request.employee)!;
-      p.employees![role].status = 'running';
-      const task = p.replies.find(r => r.id === request.replyId)?.tasks?.find(t => t.employee === role && t.status === 'waiting'); if (task) task.status = 'running';
-      publish();
+      p.employees![role].status = 'queued';
+      const task = p.replies.find(r => r.id === request.replyId)?.tasks?.find(t => t.employee === role && t.status === 'waiting'); if (task) task.status = 'queued';
       settle({ allowed: action.allow, reason: action.allow ? '사용자가 이번 실행을 허락했습니다.' : '사용자가 이번 실행을 거절했습니다.' });
+      publish();
       return { ok: true };
     }
     const active = p.replies.find(r => r.status === 'running');

@@ -71,7 +71,7 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
     complete(); publish();
   }
   async function worker(t: Task): Promise<Report> {
-    t.status = 'running'; employees[t.employee].status = 'running'; r.activity = `${employeeNames[t.employee]}이 작업 중`; publish();
+    t.status = 'queued'; employees[t.employee].status = 'queued'; r.activity = `${employeeNames[t.employee]}이 차례를 기다리는 중`; publish();
     let before: Awaited<ReturnType<typeof sourceState>> | undefined;
     try { if (t.employee === 'tester') before = await sourceState(p.path, p.policy!.secrets); }
     catch (e) {
@@ -268,7 +268,7 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
         publish(); return true;
       }
       if (text === undefined) { control.interrupt(); return true; }
-      const t = r.tasks!.find(t => t.employee === role && ['running', 'waiting'].includes(t.status))!;
+      const t = r.tasks!.find(t => t.employee === role && ['queued', 'running', 'waiting'].includes(t.status))!;
       const id = randomUUID(); (t.messages ??= []).push({ id, text, status: 'delivered' });
       if (interrupt) control.interrupt(text); else control.send(id, text);
       publish(); return true;

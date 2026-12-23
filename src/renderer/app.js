@@ -1,5 +1,5 @@
 import { createOffice } from './office.js';
-import { statuses, staff } from './office-state.js';
+import { statuses, staff, floorStatus } from './office-state.js';
 const api = window.office;
 const projects = document.querySelector('#projects');
 const conversation = document.querySelector('#conversation');
@@ -14,6 +14,19 @@ let historyEmployee;
 let clearProject;
 let memoProject;
 let memoEmployee;
+let renameProject, renameEmployee, removeProject;
+let travelling = false;
+const staffName = (role, project) => project?.employeeNames?.[role] ?? staff.find(e => e.id === role).name;
+async function travel(projectId) {
+  if (travelling || projectId === state.selectedProjectId) return;
+  travelling = true;
+  const stage = document.querySelector('#office-stage');
+  stage.classList.add('doors-closed');
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) await new Promise(resolve => setTimeout(resolve, 180));
+  await act({ type: 'selectProject', projectId });
+  stage.classList.remove('doors-closed');
+  travelling = false;
+}
 const office = createOffice(document.querySelector('#office-stage'), selectEmployee);
 function selectEmployee(id) { selectedEmployee = id; if (state) render(state); }
 
@@ -36,10 +49,12 @@ function render(next) {
   state = next;
   projects.replaceChildren();
   for (const p of state.projects) {
-    const button = element('button', p.name + (p.replies.some(r => r.status === 'running') ? ' · 답변 중' : ''));
+    const status = floorStatus(p);
+    const button = element('button', `${state.projects.indexOf(p) + 1}층 · ${p.name}\n${status.symbol} ${status.label}`);
+    button.style.setProperty('--floor-color', status.color);
     button.title = p.path;
     button.setAttribute('aria-current', String(p.id === state.selectedProjectId));
-    button.addEventListener('click', () => act({ type: 'selectProject', projectId: p.id }));
+    button.addEventListener('click', () => travel(p.id));
     projects.append(button);
   }
   const project = state.projects.find(p => p.id === state.selectedProjectId);
@@ -55,15 +70,16 @@ function render(next) {
   }
   const notice = document.querySelector('#permission-notice');
   notice.hidden = selectedEmployee === 'leader' || !view.pending.length;
-  notice.textContent = `밤비가 허락 ${view.pending.length}건을 기다립니다. 팀장에게 가기`;
+  notice.textContent = `${staffName('leader', project)}가 허락 ${view.pending.length}건을 기다립니다. 팀장에게 가기`;
   const tasks = document.querySelector('#tasks'); tasks.replaceChildren();
   for (const task of (project?.replies.find(r => r.status === 'running') ?? project?.replies.findLast(r => r.tasks))?.tasks ?? []) {
     const e = staff.find(e => e.id === task.employee), st = statuses[task.status];
-    tasks.append(element('li', `${e.name} · ${task.title} · ${st.symbol} ${st.label}`));
+    tasks.append(element('li', `${staffName(e.id, project)} · ${task.title} · ${st.symbol} ${st.label}`));
   }
-  if (!tasks.children.length) tasks.append(element('li', '아직 맡긴 일이 없습니다. 밤비에게 말해 보세요.'));
+  if (!tasks.children.length) tasks.append(element('li', `아직 맡긴 일이 없습니다. ${staffName('leader', project)}에게 말해 보세요.`));
 
   const queue = document.querySelector('#instruction-queue'); queue.replaceChildren();
+  document.querySelector('#queue-title').hidden = !project?.instructionQueue?.length;
   document.querySelector('#queue-notice').textContent = project?.queueNotice ?? '';
   for (const id of project?.instructionQueue ?? []) {
     const r = project.replies.find(r => r.id === id);
@@ -92,7 +108,7 @@ function render(next) {
   if (!project?.replies.length) conversation.append(element('p', project ? '폴더의 파일에 대해 팀장에게 물어보세요.' : '위에서 폴더를 골라 프로젝트를 추가하세요.', 'empty'));
   for (const r of selectedEmployee === 'leader' ? project?.replies ?? [] : []) {
     const user = element('article', '', 'user');
-    user.append(element('strong', r.direct ? `나 → ${staff.find(e => e.id === r.direct).name}` : '나'), element('p', r.prompt));
+    user.append(element('strong', r.direct ? `나 → ${staffName(r.direct, project)}` : '나'), element('p', r.prompt));
     const reply = element('article', '', 'reply');
     reply.append(element('strong', '팀장'), element('p', r.text));
     for (const [index, task] of (r.tasks ?? []).entries()) {
@@ -168,13 +184,15 @@ function render(next) {
     if (notice) conversation.append(element('p', notice));
   }
   const running = !!project?.replies.some(r => r.status === 'running');
-  const employeeRunning = ['running', 'waiting'].includes(employee.status);
+  const employeeRunning = ['queued', 'running', 'waiting'].includes(employee.status);
   message.disabled = !project; send.disabled = message.disabled;
   message.placeholder = `${employee.name}에게 말해 보세요`;
   stop.hidden = selectedEmployee === 'leader' ? !running : !employeeRunning;
   send.hidden = false; send.textContent = selectedEmployee === 'leader' && running ? '줄 세우기' : '보내기';
   document.querySelector('#first').hidden = selectedEmployee !== 'leader' || !running;
   document.querySelector('#interrupt').hidden = selectedEmployee === 'leader' || !employeeRunning;
+  document.querySelector('#rename-open').disabled = !project;
+  document.querySelector('#remove-project').disabled = !project || running || !!project?.instructionQueue?.length;
   document.querySelector('#memo-open').disabled = !project;
   document.querySelector('#history-open').disabled = !project;
   document.querySelector('#clear-open').disabled = !project || running;
@@ -240,7 +258,7 @@ function renderHistory() {
   for (const reply of project?.replies ?? []) {
     if (historyEmployee === 'leader') {
       const card = element('article', '', 'reply');
-      card.append(element('strong', reply.direct ? `나 → ${staff.find(e => e.id === reply.direct).name}` : '나'), element('p', reply.prompt), element('p', reply.text), element('p', reply.reason ?? ''));
+      card.append(element('strong', reply.direct ? `나 → ${staffName(reply.direct, project)}` : '나'), element('p', reply.prompt), element('p', reply.text), element('p', reply.reason ?? ''));
       content.append(card);
     } else for (const task of reply.tasks ?? []) {
       if (task.employee !== historyEmployee) continue;
@@ -259,7 +277,7 @@ function renderHistory() {
 document.querySelector('#memo-open').addEventListener('click', () => {
   memoProject = state.selectedProjectId; memoEmployee = selectedEmployee;
   const project = state.projects.find(p => p.id === memoProject);
-  document.querySelector('#memo-title').textContent = `${staff.find(e => e.id === memoEmployee).name} · 업무 메모`;
+  document.querySelector('#memo-title').textContent = `${staffName(memoEmployee, project)} · 업무 메모`;
   document.querySelector('#memo-text').value = project.memos?.[memoEmployee] ?? '';
   document.querySelector('#memo').showModal();
 });
@@ -273,7 +291,7 @@ document.querySelector('#memo-delete').addEventListener('click', async () => {
 document.querySelector('#memo-close').addEventListener('click', () => document.querySelector('#memo').close());
 document.querySelector('#history-open').addEventListener('click', () => {
   historyProject = state.selectedProjectId; historyEmployee = selectedEmployee;
-  document.querySelector('#history-title').textContent = `${staff.find(e => e.id === historyEmployee).name} · 지난 대화`;
+  document.querySelector('#history-title').textContent = `${staffName(historyEmployee, state.projects.find(p => p.id === historyProject))} · 지난 대화`;
   document.querySelector('#history').showModal(); renderHistory();
 });
 document.querySelector('#history-close').addEventListener('click', () => document.querySelector('#history').close());
@@ -295,4 +313,32 @@ document.querySelector('#policy-form').addEventListener('submit', async event =>
     confirmed[key] = form.elements[`${key}-confirmed`].checked;
   }
   await act({ type: 'confirmPolicy', projectId: state.selectedProjectId, policy, confirmed });
+});
+
+document.querySelector('#settings-open').addEventListener('click', () => {
+  document.querySelector('#employee-limit').value = String(state.employeeLimit ?? 3);
+  document.querySelector('#settings').showModal();
+});
+document.querySelector('#settings-close').addEventListener('click', () => document.querySelector('#settings').close());
+document.querySelector('#settings-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (await act({ type: 'setEmployeeLimit', limit: Number(document.querySelector('#employee-limit').value) })) document.querySelector('#settings').close();
+});
+document.querySelector('#rename-open').addEventListener('click', () => {
+  renameProject = state.selectedProjectId; renameEmployee = selectedEmployee;
+  document.querySelector('#employee-name').value = staffName(renameEmployee, state.projects.find(p => p.id === renameProject));
+  document.querySelector('#rename-error').textContent = '';
+  document.querySelector('#rename').showModal();
+});
+document.querySelector('#rename-close').addEventListener('click', () => document.querySelector('#rename').close());
+document.querySelector('#rename-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const name = document.querySelector('#employee-name').value.trim();
+  if (!name || [...name].length > 12) { document.querySelector('#rename-error').textContent = '직원 이름은 1~12자로 적어 주세요.'; return; }
+  if (await act({ type: 'renameEmployee', projectId: renameProject, employee: renameEmployee, name })) document.querySelector('#rename').close();
+});
+document.querySelector('#remove-project').addEventListener('click', () => { removeProject = state.selectedProjectId; document.querySelector('#remove-confirm').showModal(); });
+document.querySelector('#remove-cancel').addEventListener('click', () => document.querySelector('#remove-confirm').close());
+document.querySelector('#remove-confirmed').addEventListener('click', async () => {
+  if (await act({ type: 'removeProject', projectId: removeProject })) document.querySelector('#remove-confirm').close();
 });

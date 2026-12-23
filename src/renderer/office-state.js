@@ -65,8 +65,17 @@ export function officeState(state, now = new Date()) {
     if (latest?.status === 'stopped' && (e.id === 'leader' || (latest.tasks ?? []).some(t => t.employee === e.id && (!t.report || t.report.summary === '사용자가 중단했습니다.') && ['failed', 'queued', 'running', 'waiting'].includes(t.status)))) status = 'stopped';
     if (e.id === 'leader' && pending.length) status = 'waiting';
     const target = e.id === 'leader' && pending.length ? [146, 116] : e.id !== 'leader' && ['idle', 'queued'].includes(status) ? e.rest : seatOf(e.desk);
-    return { ...e, status, ...statuses[status], target, task: e.id === 'leader' ? latest?.activity || '계획과 결과를 모읍니다.' : task?.title || '아직 맡은 작업이 없습니다.', text: e.id === 'leader' ? latest?.text ?? '' : task?.text ?? '', report: task?.report };
+    return { ...e, name: project?.employeeNames?.[e.id] ?? e.name, status, ...statuses[status], target, task: e.id === 'leader' ? latest?.activity || '계획과 결과를 모읍니다.' : task?.title || '아직 맡은 작업이 없습니다.', text: e.id === 'leader' ? latest?.text ?? '' : task?.text ?? '', report: task?.report };
   });
   // shortcut: <사용자 미확인> 낮은 07시부터 18시 전까지, 나머지는 저녁 조명으로 보인다.
   return { project, employees, pending, light: now.getHours() >= 7 && now.getHours() < 18 ? 'day' : 'evening' };
+}
+
+export function floorStatus(project) {
+  if (project.permissions?.some(p => p.answer === 'pending')) return { label: '허락 기다림', symbol: '!', color: '#805300' };
+  if (project.replies.some(r => r.status === 'running') || project.instructionQueue?.length) return { label: '일하는 중', symbol: '●', color: '#175f91' };
+  const latest = project.replies.at(-1);
+  if (latest?.status === 'failed' || latest?.tasks?.some(t => t.status === 'failed')) return statuses.failed;
+  if (latest?.status === 'done') return statuses.done;
+  return { label: '쉬는 중', symbol: '–', color: '#625a50' };
 }
