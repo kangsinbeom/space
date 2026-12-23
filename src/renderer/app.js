@@ -1,6 +1,23 @@
 import { createOffice } from './office.js';
 import { statuses, staff, floorStatus } from './office-state.js';
 import { models, defaultEngine, codexBlocked } from '../../dist/models.js';
+const time = value => Number.isNaN(Date.parse(value)) ? value : new Date(value).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+// 화면을 다시 그려도 펼쳐 둔 것은 펼친 채로 둔다.
+const unfolded = new Set();
+function folded(key, title, children) {
+  const box = element('details', '', 'folded'); box.open = unfolded.has(key); box.append(element('summary', title), ...children);
+  box.addEventListener('toggle', () => box.open ? unfolded.add(key) : unfolded.delete(key)); return box;
+}
+function permissionCard(request, project) {
+  const card = element('article', '', 'permission');
+  // 앱과 직원이 붙인 "프로젝트 폴더로 이동"은 늘 같으므로 뺀다. 나머지 명령은 그대로 보인다.
+  let command = request.command;
+  for (let n = 0; n < 2; n++) for (const q of ['"', "'", '']) { const prefix = `cd ${q}${project.path}${q} && `; if (command.startsWith(prefix)) command = command.slice(prefix.length); }
+  const tools = { Bash: '명령 실행', SandboxNetworkAccess: '인터넷 연결', mcp__office__push: '원격 저장소에 올리기' };
+  card.append(element('strong', `${request.employee} · ${tools[request.tool] ?? request.tool} 허락 요청`), element('p', request.reason), element('pre', command));
+  card.append(element('small', request.answer === 'pending' ? `요청 ${time(request.requestedAt)}` : `${{ allow: '허락함', deny: '거절함', invalid: '무효 · 실행하지 않음' }[request.answer]} · ${time(request.answeredAt)}`));
+  return card;
+}
 const modelName = model => ({ [models.default]: 'Codex 기본 모델', [models.good]: '좋은 모델', [models.light]: '가벼운 모델' })[model] ?? model;
 const api = window.office;
 const projects = document.querySelector('#projects');
@@ -30,13 +47,13 @@ new MutationObserver(reportConversation).observe(document.body, { subtree: true,
 const staffName = (role, project) => project?.employeeNames?.[role] ?? staff.find(e => e.id === role).name;
 async function travel(projectId) {
   if (travelling || projectId === state.selectedProjectId) return;
-  travelling = true;
+  // 층이 바뀌는 동안 쓴 말이 이전 층의 팀장에게 가지 않게 입력을 잠근다.
+  travelling = true; document.querySelector('#message').readOnly = true;
   const stage = document.querySelector('#office-stage');
   stage.classList.add('doors-closed');
   if (!matchMedia('(prefers-reduced-motion: reduce)').matches) await new Promise(resolve => setTimeout(resolve, 180));
-  await act({ type: 'selectProject', projectId });
-  stage.classList.remove('doors-closed');
-  travelling = false;
+  try { await act({ type: 'selectProject', projectId }); }
+  finally { stage.classList.remove('doors-closed'); travelling = false; document.querySelector('#message').readOnly = false; }
 }
 const office = createOffice(document.querySelector('#office-stage'), selectEmployee);
 function selectEmployee(id) { selectedEmployee = id; if (state) render(state); }
@@ -128,13 +145,19 @@ function render(next) {
     user.append(element('strong', r.direct ? `나 → ${staffName(r.direct, project)}` : '나'), element('p', r.prompt));
     const reply = element('article', '', 'reply');
     reply.dataset.replyId = r.id;
-    reply.append(element('strong', '팀장'), element('p', r.text));
+    reply.append(element('strong', '팀장'));
+    // 일하는 동안에는 팀장의 말 다음에 계획을, 끝난 뒤에는 보고가 맨 아래에서 바로 보이게 한다.
+    if (r.status === 'running' && r.text) reply.append(element('p', r.text));
     for (const [index, task] of (r.tasks ?? []).entries()) {
       const names = { leader: '팀장', researcher: '조사', developer: '개발', tester: '테스트', reviewer: '검토' };
       const statuses = { idle: '대기', running: '작업 중', queued: '차례 기다림', waiting: '허락 기다림', done: '완료', failed: '실패', stopped: '중단됨' };
-      reply.append(element('p', `${index + 1}. ${task.title} · ${names[task.employee]} · ${task.difficulty === 'easy' ? '쉬움' : task.difficulty === 'normal' ? '보통' : '기본'} · ${modelName(task.model)} · ${statuses[task.status]}`));
-      if (task.report) reply.append(element('p', `${task.report.passed ? '통과' : '실패'} · ${task.report.summary}${task.report.problems.length ? '\n' + task.report.problems.join('\n') : ''}`));
+      reply.append(element('p', `${index + 1}. ${task.title} · ${names[task.employee]} · ${task.difficulty === 'easy' ? '쉬움' : task.difficulty === 'normal' ? '보통' : '기본'} · ${modelName(task.model)} · ${statuses[task.status]}`, 'plan-line'));
     }
+    const reports = (r.tasks ?? []).filter(task => task.report);
+    if (reports.length) reply.append(folded(`${r.id}:reports`, `직원별 결과 ${reports.length}건`, reports.map(task => element('p', `${staffName(task.employee, project)} · ${task.report.passed ? '통과' : '실패'} · ${task.report.summary}${task.report.problems.length ? '\n' + task.report.problems.join('\n') : ''}`))));
+    const answered = (project.permissions ?? []).filter(q => q.replyId === r.id && q.answer !== 'pending');
+    if (answered.length) reply.append(folded(`${r.id}:permissions`, `허락 기록 ${answered.length}건`, answered.map(q => permissionCard(q, project))));
+    if (r.status !== 'running' && r.text) reply.append(element('p', r.text));
     if (r.pausedFiles?.length) reply.append(element('p', `멈춘 지시가 바꾼 파일: ${r.pausedFiles.join(', ')}`));
     if (r.remainingTasks?.length) reply.append(element('p', `이어 갈 작업: ${r.tasks.filter(t => r.remainingTasks.includes(t.id)).map(t => t.title).join(', ')}`));
     if (r.flowNotice) reply.append(element('p', r.flowNotice));
@@ -167,20 +190,18 @@ function render(next) {
       button.addEventListener('click', () => act({ type: 'previewRestore', projectId: project.id, snapshotId: saved.id }));
       reply.append(button);
     }
-    if (r.snapshots?.length) reply.append(element('p', `저장·복구 제외: .git, 비밀값 파일, node_modules, .venv${r.snapshotExcluded?.length ? '\n' + r.snapshotExcluded.join(', ') : ''}. 제외한 파일은 되돌릴 수 없습니다.`));
+    if (r.snapshots?.length && r.status !== 'running') reply.append(element('small', '비밀값 파일, node_modules, .venv, 이미 한 커밋은 되돌릴 수 없습니다.'));
     conversation.append(user, reply);
   }
-  for (const request of selectedEmployee === 'leader' ? project?.permissions ?? [] : []) {
-    const card = element('article', '', 'permission');
-    card.append(element('strong', `${request.employee} · ${request.tool} 허락 요청`), element('p', request.reason), element('pre', request.command), element('small', `요청: ${request.requestedAt}`));
-    if (typeof request.input.description === 'string') card.append(element('p', request.input.description));
+  for (const request of selectedEmployee === 'leader' ? (project?.permissions ?? []).filter(q => q.answer === 'pending') : []) {
+    const card = permissionCard(request, project);
     if (request.answer === 'pending') {
       for (const [label, allow] of [['허락', true], ['거절', false]]) {
         const button = element('button', label);
         button.addEventListener('click', () => act({ type: 'answerPermission', projectId: project.id, requestId: request.id, allow }));
         card.append(button);
       }
-    } else card.append(element('p', `${{ allow: '허락함', deny: '거절함', invalid: '무효 · 실행하지 않음' }[request.answer]} · ${request.answeredAt}`));
+    }
     conversation.append(card);
   }
   if (selectedEmployee === 'leader' && project?.snapshotNotice) conversation.append(element('p', project.snapshotNotice));
@@ -261,7 +282,7 @@ document.querySelector('#add').addEventListener('click', async () => {
 let sending = false;
 document.querySelector('#composer').addEventListener('submit', async event => {
   event.preventDefault();
-  if (sending || composing || send.disabled) return;
+  if (sending || composing || travelling || send.disabled) return;
   const projectId = state.selectedProjectId;
   sending = true;
   const accepted = await act(selectedEmployee === 'leader' ? { type: 'say', projectId, text: message.value } : { type: 'tellEmployee', projectId, employee: selectedEmployee, text: message.value });
@@ -434,7 +455,7 @@ function renderUsage(project) {
     container.append(element('p', `${staffName(employee.id, project)}: ${format(tokens)}`));
   }
   container.prepend(element('p', `팀 합계: ${format(totals)}`));
-  const limitNames = { five_hour: '5시간 한도', seven_day: '주간 한도', seven_day_opus: '주간 한도(좋은 모델)', primary: '짧은 한도', secondary: '긴 한도' };
+  const limitNames = { five_hour: '5시간 한도', seven_day: '주간 한도', seven_day_opus: '주간 한도(좋은 모델)', primary: '짧은 한도', secondary: '긴 한도', 'codex primary': '짧은 한도', 'codex secondary': '긴 한도' };
   const statusNames = { allowed: '사용 가능', allowed_warning: '한도 가까움', rejected: '한도 도달' };
   for (const engine of ['claude', 'codex']) {
     const limits = Object.entries(project?.limits?.[engine] ?? {});

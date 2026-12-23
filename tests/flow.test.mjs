@@ -253,3 +253,9 @@ test('#18 다시 고치기: 테스트와 검토의 문제를 합쳐 지시 하�
   }
   assert.match(f.reply().flowNotice, /2번/); assert.equal(f.fake.calls.filter(c => c.input.role === 'developer').length, 3); await f.finishReporter();
 });
+
+test('직원은 맡은 일과 함께 사용자의 원래 지시를 참고로 받는다', async t => {
+  const f = await fixture(t); const developer = await f.plan([dev(), tester]);
+  assert.match(developer.input.prompt, /수정 내용[\s\S]*사용자의 원래 지시[\s\S]*지시/);
+  await f.finishReporter(await f.done(await f.done(developer)));
+});

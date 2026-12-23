@@ -99,3 +99,6 @@ dialog form { padding: 0; } dialog select, dialog input, dialog textarea { borde
 #policy-panel { padding: 3px 12px; font-size: 12px; } .dialogue-heading { padding: 5px 12px; gap: 6px; } .dialogue-heading button { font-size: 12px; padding: 4px 8px; }
 #conversation { padding: 8px 12px; } #message { height: 36px; min-height: 36px; }
 @media (min-height: 840px) { .deck { flex-basis: 300px; } #office-stage { min-height: 420px; } }
+#policy-panel[open] { flex: 1; max-height: none; min-height: 60px; } .dialogue:has(#policy-panel[open]) #conversation { display: none; }
+.folded { margin: 6px 0; } .folded summary { cursor: pointer; color: var(--muted); font-size: 12px; } .plan-line { margin: 3px 0; font-size: 12px; } .reply small + button, .reply button { margin: 6px 6px 0 0; }
+.permission small, .reply > small { display: block; margin-top: 6px; }

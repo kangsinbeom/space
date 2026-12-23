@@ -74,3 +74,9 @@ test('중단은 끝낸 작업의 실패 보고를 중단됨으로 덮지 않는�
   const v = officeState(state({ developer: { status: 'failed' }, tester: { status: 'failed' } }, [], [{ status: 'stopped', tasks: [{ employee: 'developer', status: 'failed', report: { passed: false } }, { employee: 'tester', status: 'failed' }] }]), day);
   assert.equal(v.employees[2].status, 'failed'); assert.equal(v.employees[3].status, 'stopped');
 });
+
+test('도중의 실패를 고쳐 끝낸 층은 완료, 마지막까지 실패한 층은 실패로 보인다', async () => {
+  const { floorStatus } = await import('../src/renderer/office-state.js');
+  const floor = (...tasks) => floorStatus({ replies: [{ id: 'r', status: 'done', tasks: tasks.map(status => ({ status })) }] }).label;
+  assert.equal(floor('done', 'failed', 'done', 'done'), '완료'); assert.equal(floor('done', 'failed'), '실패');
+});

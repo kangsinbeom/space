@@ -101,7 +101,7 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
         const permissions = access(t.employee, () => !ended && active() && turn === generation);
         report = undefined; ranProgram = false;
         try {
-          const started = runner.start({ projectPath: p.path, sessionId: t.sessionId, prompt: withMemo(t.employee, `${prompt}\n\n앞선 작업 결과:\n${JSON.stringify((r.tasks ?? []).filter(other => other.report).map(other => ({ title: other.title, report: other.report })))}`), role: t.employee, engine: t.engine, model: t.model, policy: structuredClone(p.policy!), ...permissions,
+          const started = runner.start({ projectPath: p.path, sessionId: t.sessionId, prompt: withMemo(t.employee, `${prompt}\n\n사용자의 원래 지시(참고. 맡은 일만 하고, 여기서 시킨 변경은 문제로 보지 말 것):\n${r.prompt}\n\n앞선 작업 결과:\n${JSON.stringify((r.tasks ?? []).filter(other => other.report).map(other => ({ title: other.title, report: other.report })))}`), role: t.employee, engine: t.engine, model: t.model, policy: structuredClone(p.policy!), ...permissions,
             inspect(tool, args) {
               const result = permissions.inspect!(tool, args);
               if (tool === 'Bash' && result.decision.allowed) ranProgram = true;

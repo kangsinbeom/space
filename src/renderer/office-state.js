@@ -76,7 +76,8 @@ export function floorStatus(project) {
   if (project.permissions?.some(p => p.answer === 'pending')) return { label: '허락 기다림', symbol: '!', color: '#805300' };
   if (project.replies.some(r => r.status === 'running') || project.instructionQueue?.length) return { label: '일하는 중', symbol: '●', color: '#175f91' };
   const latest = project.replies.at(-1);
-  if (latest?.status === 'failed' || latest?.tasks?.some(t => t.status === 'failed')) return statuses.failed;
+  // 도중에 실패해도 다시 고쳐 끝냈으면 완료다. 마지막 작업까지 실패했을 때만 실패로 본다.
+  if (latest?.status === 'failed' || latest?.tasks?.at(-1)?.status === 'failed') return statuses.failed;
   if (latest?.status === 'done') return statuses.done;
   return { label: '쉬는 중', symbol: '–', color: '#625a50' };
 }
