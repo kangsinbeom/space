@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import electron from 'electron';
 const root = mkdtempSync(join(tmpdir(), 'space-office-screen-'));
-const shots = resolve('.scratch/issue-20'); mkdirSync(shots, { recursive: true });
+const shots = resolve('.scratch/issue-21'); mkdirSync(shots, { recursive: true });
 writeFileSync(join(root, 'preload.cjs'), `const {contextBridge,ipcRenderer}=require('electron');contextBridge.exposeInMainWorld('office',{getState:()=>ipcRenderer.invoke('get'),act:a=>ipcRenderer.invoke('act',a),pickFolder:async()=>null,subscribe:fn=>{ipcRenderer.on('state',(_,s)=>fn(s));return()=>{}}});`);
 const main = `
 import {app,BrowserWindow,ipcMain} from 'electron';
@@ -48,6 +48,18 @@ working.replies=[{id:'r',prompt:'목록 화면을 확인하고 고쳐 줘',text:
 await set(working,12);await pause(6500);
 await check('진행 중인 일 목록과 계획을 보존한다',()=>document.querySelectorAll('#tasks li').length===3&&document.querySelector('#conversation').innerText.includes('목록 화면 수정'));
 await shot('2-셋이작업중.png');
+const queued=structuredClone(working);
+queued.replies.push({id:'next',prompt:'다음 확인',text:'',status:'queued'},{id:'paused',prompt:'나중에 이을 수정',text:'',status:'stopped',pausedFiles:['src/menu.js'],remainingTasks:['left'],tasks:[{id:'left',employee:'developer',title:'남은 수정',status:'stopped'}]});
+queued.instructionQueue=['next','paused'];queued.queueNotice='답을 기다립니다: 어느 파일인가요?';
+await set(queued,12);
+await check('작업 중 새 지시 입력과 먼저 하기, 기다리는 순서·취소·남은 파일을 보인다',()=>!document.querySelector('#message').disabled&&!document.querySelector('#first').hidden&&document.querySelector('#instruction-queue').children.length===2&&document.querySelector('#instruction-queue').children[0].innerText.includes('다음 확인')&&document.querySelector('#conversation').innerText.includes('멈춘 지시가 바꾼 파일: src/menu.js')&&document.querySelector('#queue-notice').innerText.includes('어느 파일'));
+await shot('7-지시줄-멈춘파일.png');
+await win.webContents.executeJavaScript('document.querySelector("#message").value="기다릴 지시";document.querySelector("#composer").requestSubmit()');await action('say');assert.equal(actions.at(-1).text,'기다릴 지시');
+await win.webContents.executeJavaScript('document.querySelector("#message").value="급한 지시";document.querySelector("#first").click()');await action('say');await pause(50);assert.equal(actions.at(-1).first,true);
+await win.webContents.executeJavaScript('document.querySelector("#instruction-queue li button").click()');await action('firstInstruction');assert.equal(actions.at(-1).replyId,'next');
+await win.webContents.executeJavaScript('document.querySelectorAll("#instruction-queue li button")[1].click()');await action('cancelInstruction');assert.equal(actions.at(-1).replyId,'next');
+await set(working,12);
+
 await win.webContents.executeJavaScript('document.querySelector(\"#employees [data-employee=developer]\").click()');
 await check('직원 선택은 하는 일과 대화와 직접 지시와 중단을 보인다',()=>document.querySelector('#employee-title').innerText.includes('토리')&&document.querySelector('#conversation').innerText.includes('목록을 수정')&&!document.querySelector('#send').disabled&&!document.querySelector('#stop').hidden&&!document.querySelector('#interrupt').hidden);
 await check('작업 중 기록 지우기를 막고 중단은 파일을 되돌리지 않음을 알린다',()=>document.querySelector('#clear-open').disabled&&document.querySelector('#conversation').innerText.includes('이미 고친 파일을 되돌리지'));

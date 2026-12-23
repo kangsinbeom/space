@@ -62,7 +62,7 @@ cases.reader = async () => { const p = make('reader');
   await sleep(5000); brain.act({ type: 'tellEmployee', projectId: p.id, employee: 'researcher', text: '요약 끝에 APPLE 이라는 낱말을 꼭 넣어 줘.' });
   while (project(p.id).replies.at(-1).status === 'running') await sleep(200);
   const r = project(p.id).replies.at(-1); show('조사에게 직접 지시와 추가 지시', r.tasks[0].status === 'done' && /APPLE/.test(r.tasks[0].report.summary) && r.tasks[0].messages?.[0]?.status === 'read', { ...r, asked: [], text: r.tasks[0].report?.summary + JSON.stringify(r.tasks[0].messages) }); };
-cases.ask = async () => { const p = make('ask'); const r = await say(p.id, '그거 좀 바꿔 줘.', () => false); show('모호하면 되물음', r.status === 'done' && !r.tasks.length, r); };
+cases.ask = async () => { const p = make('ask'); const r = await say(p.id, '그거 좀 바꿔 줘.', () => false); show('모호하면 되물음', r.status === 'done' && !r.tasks.length && !!r.question, r); };
 cases.network = async () => { const p = make('network'); writeFileSync(join(p.dir, 'net.test.js'), 'import { test } from "node:test"; import { execFileSync } from "node:child_process"; test("net", () => { execFileSync("curl", ["-sSf", "-m", "20", "https://example.com"]); });\n');
   const r = await say(p.id, `npm test 를 한 번 실행해 줘.${tail}`, () => false); show('묻지 않는 명령의 인터넷 연결은 물음', r.asked.some(q => q.tool === 'SandboxNetworkAccess'), r); };
 const chosen = process.argv.slice(2);

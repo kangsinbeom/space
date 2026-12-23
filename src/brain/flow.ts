@@ -18,10 +18,10 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
   publish(): void; invalidate(role?: Role): void; complete(): void;
 }) {
   let handle: Running | undefined, saved: SavedSnapshot | undefined;
-  let cancelled = false, planning = true, leaderActive = false, saving = false, finished = false;
+  let cancelled = false, planning = !r.phase || r.phase === 'planning', leaderActive = false, saving = false, finished = false;
   const workers = new Set<() => void>();
   const controls = new Map<Role, { send(id: string, text: string): void; interrupt(text?: string): void }>();
-  let repairs = 0, leaderTurn = 0;
+  let repairs = r.repairs ?? 0, leaderTurn = 0;
   p.employees = idleEmployees();
   const employees = p.employees;
   const active = () => !cancelled && r.status === 'running';
@@ -29,6 +29,7 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
   const addedTest = () => task({ employee: 'tester', title: '수정 결과 시험', prompt: '앞선 수정 결과를 프로그램으로 직접 실행해 시험하세요. 원본 파일을 고치지 말고 report로 결론을 남기세요.', modifiesCode: false });
   function plan(values: PlannedTask[]) {
     if (!active() || !planning || !leaderActive) return '지금은 계획을 받을 수 없습니다.';
+    if (r.question) return '사용자의 답을 기다립니다.';
     if (r.tasks) return '이미 계획을 받았습니다. 이번 계획을 마친 뒤 다시 지시해 주세요.';
     if (!p.policy) return '프로젝트의 세 목록을 먼저 확인해 주세요.';
     if (!Array.isArray(values) || !values.length) return '작업을 하나 이상 적어 주세요.';
@@ -61,6 +62,10 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
     employees.leader.status = cancelled ? 'stopped' : reason ? 'failed' : 'done';
     for (const employee of Object.values(employees)) if (['running', 'waiting', 'queued'].includes(employee.status)) employee.status = 'failed';
     for (const t of r.tasks ?? []) if (['running', 'waiting', 'queued'].includes(t.status)) t.status = 'failed';
+    if (r.remainingTasks) {
+      try { r.pausedFiles = saved ? (await snapshots.preview(saved.id, p.path, p.policy?.secrets ?? [])).files.map(f => f.path) : []; }
+      catch { r.flowNotice = '남아 있는 파일 목록을 확인하지 못했습니다.'; }
+    }
     complete(); publish();
   }
   async function worker(t: Task): Promise<Report> {
@@ -149,17 +154,18 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
     publish(); return result;
   }
   async function execute() {
-    employees.leader.status = 'queued'; r.activity = '작업 전 파일을 저장하는 중'; saving = true; publish();
+    r.phase = 'work'; employees.leader.status = 'queued'; r.activity = '작업 전 파일을 저장하는 중'; saving = true; publish();
     try {
       const result = await snapshots.save(p.path, p.policy!.secrets);
       saved = result.saved; (r.snapshots ??= []).push(saved); r.snapshotExcluded = result.excluded; publish();
       if (!active()) return;
       for (let index = 0; index < r.tasks!.length && active(); index++) {
+        if (r.tasks![index].status !== 'queued') continue;
         const batch = [r.tasks![index]];
         const readOnly = (t: Task) => ['researcher', 'tester', 'reviewer'].includes(t.employee);
         if (readOnly(batch[0])) {
           for (const next of r.tasks!.slice(index + 1)) {
-            if (!readOnly(next) || batch.some(t => t.employee === next.employee)) break;
+            if (next.status !== 'queued' || !readOnly(next) || batch.some(t => t.employee === next.employee)) break;
             batch.push(next);
           }
         }
@@ -175,7 +181,7 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
         if (!failures.length) continue;
         const developer = r.tasks!.slice(0, index + 1 - batch.length).findLast(t => t.employee === 'developer' && t.modifiesCode);
         if (failures.every(({ t }) => ['tester', 'reviewer'].includes(t.employee)) && developer && repairs < repairLimit) {
-          repairs++;
+          repairs++; r.repairs = repairs;
           const fix = task({ employee: 'developer', title: `문제 고치기 ${repairs}`, prompt: `${developer.prompt}\n\n테스트·검토가 찾은 문제를 고치세요:\n${failures.map(({ result }) => [result.summary, ...result.problems].join('\n')).join('\n')}`, modifiesCode: true });
           const checks = [task({ employee: 'tester', title: '다시 시험', prompt: '수정한 결과를 프로그램으로 직접 실행해 다시 시험하세요.', modifiesCode: false }),
             ...batch.filter(t => t.employee === 'reviewer').map(t => task({ employee: 'reviewer', title: '다시 검토', prompt: t.prompt, modifiesCode: false }))];
@@ -199,7 +205,7 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
       if (!active()) { void finish(); return; }
     }
     for (const role of Object.keys(employees) as Role[]) if (role !== 'leader' && employees[role].status === 'queued') employees[role].status = 'failed';
-    planning = false;
+    planning = false; r.phase = 'report';
     r.text += r.text ? '\n\n' : '';
     startLeader(`같은 사용자 지시의 작업을 마쳤습니다. 아래 결과를 모아 사용자에게 한국어로 짧게 보고하세요. 실패를 성공이라고 말하지 말고, 멈춘 이유와 선택지도 알려 주세요. 새 계획을 세우지 마세요.\n${JSON.stringify({ notice: r.flowNotice, tasks: r.tasks?.map(({ title, employee, model, status, report }) => ({ title, employee, model, status, report })) })}`);
   }
@@ -210,11 +216,15 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
     leaderActive = true; employees.leader.status = 'running'; r.activity = planning ? '팀장이 계획을 준비하는 중' : '팀장이 결과를 보고하는 중'; publish();
     const permissions = access('leader', () => leaderActive && active() && turn === leaderTurn);
     try {
-      const started = runner.start({ projectPath: p.path, prompt, sessionId: p.sessionId, role: 'leader', model: defaultModels.leader, ...permissions, plan: values => turn === leaderTurn ? plan(values) : '끝난 차례입니다.' }, event => {
+      const started = runner.start({ projectPath: p.path, prompt, sessionId: r.sessionId, role: 'leader', model: defaultModels.leader, ...permissions, question: text => {
+        if (!active() || !leaderActive || turn !== leaderTurn) return '끝난 차례입니다.';
+        if (planning && r.tasks) return '이미 계획을 받았습니다. 이번 계획을 마친 뒤 다시 물어 주세요.';
+        r.question = text; publish(); return '사용자의 답을 기다립니다. 이번 차례를 마치세요.';
+      }, plan: values => turn === leaderTurn ? plan(values) : '끝난 차례입니다.' }, event => {
         if (!active() || !leaderActive || turn !== leaderTurn) return;
         if (event.type === 'text') r.text += event.text;
         if (event.type === 'activity') r.activity = event.text;
-        if (event.type === 'session') p.sessionId = event.sessionId;
+        if (event.type === 'session') { r.sessionId = event.sessionId; p.sessionId = event.sessionId; }
         if (event.type === 'done' || event.type === 'failed') {
           leaderActive = false; handle?.stop(); invalidate();
           if (event.type === 'done' && planning && r.tasks) { void execute(); }
@@ -227,7 +237,15 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
     } catch (e) { void finish(e instanceof Error ? e.message : '팀장을 시작하지 못했습니다.'); }
   }
   return {
-    start() { if (r.direct) { planning = false; void execute(); } else startLeader(r.prompt); },
+    start() {
+      if (r.remainingTasks) {
+        for (const t of r.tasks ?? []) if (r.remainingTasks.includes(t.id)) { t.status = 'queued'; delete t.report; }
+        delete r.remainingTasks;
+      }
+      if (r.phase === 'work' || r.direct) { planning = false; void execute(); }
+      else if (r.phase === 'report') startLeader(`멈췄던 지시의 결과를 모아 보고하세요. 새 계획은 세우지 마세요.\n${JSON.stringify(r.tasks)}`);
+      else { r.phase = 'planning'; startLeader(r.prompt); }
+    },
     direct(role: Role, text?: string, interrupt = false) {
       const control = controls.get(role);
       if (!control) {

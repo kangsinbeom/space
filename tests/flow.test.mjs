@@ -114,9 +114,14 @@ test('#17 합격 5: 다시 시험을 통과하면 수정을 반복하지 않고 
 test('#17 합격 6·7: 같은 프로젝트 수정은 한 명, 허락 기다리는 동안 다음 수정은 시작하지 않는다', async t => {
   const f = await fixture(t); const call = await f.plan([dev(), dev('다음')]);
   const pending = call.use('Bash', { command: 'git push' }); assert.equal(f.fake.calls.length, 2);
-  assert.equal(f.act({ type: 'say', text: '겹친 지시' }).ok, false);
+  assert.equal(f.act({ type: 'say', text: '겹친 지시' }).ok, true);
+  assert.equal(f.fake.calls.length, 2);
+  assert.deepEqual(f.state().instructionQueue, [f.reply().id]);
+  assert.equal(f.act({ type: 'cancelInstruction', replyId: f.reply().id }).ok, true);
   f.act({ type: 'answerPermission', requestId: f.state().permissions[0].id, allow: false }); await pending;
-  const next = await f.done(call); assert.equal(next.input.role, 'developer'); assert.match(next.input.prompt, /다음/);
+  call.input.report({ passed: true, summary: '완료', problems: [] }); call.emit({ type: 'done' });
+  await waitFor(() => f.fake.calls.length === 3);
+  const next = f.fake.calls.at(-1); assert.equal(next.input.role, 'developer'); assert.match(next.input.prompt, /다음/);
 });
 
 test('#17 중단: 실행 직원·허락 대기·남은 작업을 모두 막고 늦은 보고도 거절한다', async t => {

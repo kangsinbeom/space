@@ -54,14 +54,16 @@ test('중단하고 늦은 진행·끝 알림은 무시하며 다시 말할 수 �
   assert.equal(f.reply(id).status, 'stopped'); assert.equal(f.reply(id).text, '여기까지');
   assert.equal(f.say(id).ok, true); assert.equal(f.fake.calls.length, 2);
 });
-test('같은 팀장의 진행 중 다시 말하기는 거절, 다른 프로젝트는 동시에 진행', t => {
+test('같은 팀장의 진행 중 새 지시는 기다리고 다른 프로젝트는 동시에 진행', t => {
   const f = fixture(t); const a = f.add(f.a); const b = f.add(f.b);
   f.say(a); const result = f.say(a, '겹치는 요청');
-  assert.equal(result.ok, false); assert.match(result.reason, /답하고/);
-  assert.equal(f.brain.getState().projects[0].replies.length, 1);
+  assert.equal(result.ok, true);
+  assert.equal(f.brain.getState().projects[0].replies.length, 2);
+  assert.deepEqual(f.brain.getState().projects[0].instructionQueue, [f.reply(a).id]);
+  assert.equal(f.fake.calls.length, 1);
   assert.equal(f.say(b).ok, true); assert.equal(f.fake.calls.length, 2);
   f.fake.calls[1].emit({ type: 'text', text: 'B' }); f.fake.calls[1].emit({ type: 'done' });
-  assert.equal(f.reply(a).status, 'running'); assert.equal(f.reply(b).text, 'B');
+  assert.equal(f.brain.getState().projects[0].replies[0].status, 'running'); assert.equal(f.reply(a).status, 'queued'); assert.equal(f.reply(b).text, 'B');
   assert.equal(f.brain.act({ type: 'selectProject', projectId: a }).ok, true);
   assert.equal(f.brain.getState().selectedProjectId, a);
 });

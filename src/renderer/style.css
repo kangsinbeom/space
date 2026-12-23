@@ -63,3 +63,8 @@ dialog { width: min(760px, 90vw); max-height: 85vh; overflow: auto; border: 2px 
 dialog::backdrop { background: #0008; }
 #history-content { white-space: pre-wrap; overflow-wrap: anywhere; }
 .controls { flex-wrap: wrap; }
+#instruction-queue { padding-left: 20px; margin: 6px 0 0; }
+#instruction-queue li { padding: 5px 0; line-height: 1.5; overflow-wrap: anywhere; }
+#instruction-queue button { color: #39281e; font-size: 12px; padding: 2px 8px; margin: 2px 4px 2px 0; }
+.controls { justify-content: flex-end; gap: 8px; } .controls small { margin-right: auto; }
+.task-panel h3 + p:empty { display: none; } #tasks + h3 { margin-top: 14px; }

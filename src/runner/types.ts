@@ -16,6 +16,7 @@ export type Start = {
   projectPath: string; prompt: string; sessionId?: string; role?: Role; model?: string; policy?: Policy;
   inspect?(tool: string, input: Record<string, unknown>): { decision: ToolResult; updatedInput?: Record<string, unknown> };
   authorize?(tool: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult>;
+  question?(text: string): string;
   plan?(tasks: PlannedTask[]): string;
   report?(report: Report): string;
   denied?(tool: string, input: Record<string, unknown>, reason: string): void;

@@ -17,6 +17,7 @@ function isAction(value: unknown): value is Action {
   const a = value as Record<string, unknown>;
   if (a.type === 'addProject') return typeof a.path === 'string';
   if (typeof a.projectId !== 'string') return false;
+  if (a.type === 'cancelInstruction' || a.type === 'firstInstruction') return typeof a.replyId === 'string';
   if (a.type === 'clearHistory') return typeof a.confirmed === 'boolean';
   if (a.type === 'stopEmployee' || a.type === 'tellEmployee') return ['researcher', 'developer', 'tester', 'reviewer'].includes(String(a.employee)) && (a.type === 'stopEmployee' || (typeof a.text === 'string' && (a.interrupt === undefined || typeof a.interrupt === 'boolean')));
   if (a.type === 'previewRestore') return typeof a.snapshotId === 'string';
@@ -27,7 +28,7 @@ function isAction(value: unknown): value is Action {
     const confirmed = a.confirmed as Record<string, unknown> | undefined;
     return !!policy && !!confirmed && ['paid', 'services', 'secrets'].every(k => Array.isArray(policy[k]) && (policy[k] as unknown[]).every(v => typeof v === 'string') && typeof confirmed[k] === 'boolean');
   }
-  return a.type === 'selectProject' || a.type === 'stop' || (a.type === 'say' && typeof a.text === 'string');
+  return a.type === 'selectProject' || a.type === 'stop' || (a.type === 'say' && typeof a.text === 'string' && (a.first === undefined || typeof a.first === 'boolean'));
 }
 function openWindow() {
   window = new BrowserWindow({ title: 'Space', width: 1100, height: 900, minWidth: 660, minHeight: 480,

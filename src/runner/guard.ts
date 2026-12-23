@@ -25,6 +25,7 @@ export const pushForm = /^git push( --dry-run)? ([A-Za-z0-9_][\w.-]*) ([A-Za-z0-
 // 파일 시스템을 읽지 않는 판정. 실제 경로 확인은 호출자가 먼저 한다.
 export function decideTool(tool: string, input: Record<string, unknown>, facts: Facts): Decision {
   if (tool === 'mcp__office__plan' && (facts.role ?? 'leader') === 'leader') return decision('allow', '계획 넘기기');
+  if (tool === 'mcp__office__question' && (facts.role ?? 'leader') === 'leader') return decision('allow', '사용자에게 되묻기');
   if (tool === 'mcp__office__report' && ['developer', 'tester'].includes(facts.role ?? 'leader')) return decision('allow', '결과 보고하기');
   if (tool === 'SandboxNetworkAccess' && ['developer', 'tester'].includes(facts.role ?? '')) return decision('ask', `인터넷에 연결합니다: ${String(input.host ?? '알 수 없는 곳')}`);
   if (tool === 'mcp__office__push' && facts.role === 'developer') {
@@ -55,7 +56,7 @@ export function inspectTool(root: string, tool: string, input: Record<string, un
   if (policy) policy = { ...policy, secrets: [...policy.secrets, ...policy.secrets.flatMap(p => {
     try { return [relative(root, realpathSync(resolve(root, p)))]; } catch { return []; }
   })] };
-  if (['Bash', 'SandboxNetworkAccess', 'mcp__office__plan', 'mcp__office__report', 'mcp__office__push'].includes(tool)) {
+  if (['Bash', 'SandboxNetworkAccess', 'mcp__office__plan', 'mcp__office__question', 'mcp__office__report', 'mcp__office__push'].includes(tool)) {
     const result = decideTool(tool, input, { root, requested: root, real: root, role, policy });
     // 직원이 적은 까닭을 앱의 판정과 함께 보여 준다.
     if (result.mode === 'ask' && typeof input.description === 'string' && input.description.trim()) result.reason = `${input.description.trim()} (${result.reason})`;

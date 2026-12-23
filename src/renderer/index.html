@@ -16,7 +16,7 @@
       <div class="office-world"><canvas aria-hidden="true"></canvas><span class="room-label work-label">작업실</span><span class="room-label lounge-label">라운지</span><span class="room-label pantry-label">탕비실</span></div>
     </section>
     <div id="employees" aria-label="직원 상태와 선택"></div>
-    <div class="deck"><section class="task-panel"><h3>진행 중인 일</h3><ul id="tasks"></ul></section><section class="dialogue">
+    <div class="deck"><section class="task-panel"><h3>진행 중인 일</h3><ul id="tasks"></ul><h3>기다리는 지시</h3><p id="queue-notice" role="status"></p><ol id="instruction-queue"></ol></section><section class="dialogue">
     <div class="dialogue-heading"><h3 id="employee-title">밤비 · 팀장</h3><button id="history-open" type="button" disabled>지난 대화</button><button id="clear-open" type="button" disabled>기록 지우기</button><button id="permission-notice" type="button" aria-live="polite" hidden></button></div>
     <details id="policy-panel" hidden>
       <summary>개발 작업 전 프로젝트 목록 확인</summary>
@@ -37,7 +37,7 @@
     <form id="composer">
       <label class="sr-only" for="message">팀장에게 할 말</label>
       <textarea id="message" placeholder="팀장에게 말해 보세요" rows="3" disabled></textarea>
-      <div class="controls"><small>Enter 보내기 · Shift+Enter 줄바꿈</small><button id="send" type="submit" disabled>보내기</button><button id="interrupt" type="button" hidden>중단하고 지시</button><button id="stop" type="button" hidden>중단</button></div>
+      <div class="controls"><small>Enter 보내기 · Shift+Enter 줄바꿈</small><button id="send" type="submit" disabled>보내기</button><button id="first" type="button" hidden>먼저 하기</button><button id="interrupt" type="button" hidden>중단하고 지시</button><button id="stop" type="button" hidden>중단</button></div>
     </form>
     </section></div>
   </main>

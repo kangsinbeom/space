@@ -55,11 +55,23 @@ function render(next) {
   notice.hidden = selectedEmployee === 'leader' || !view.pending.length;
   notice.textContent = `밤비가 허락 ${view.pending.length}건을 기다립니다. 팀장에게 가기`;
   const tasks = document.querySelector('#tasks'); tasks.replaceChildren();
-  for (const task of project?.replies.at(-1)?.tasks ?? []) {
+  for (const task of (project?.replies.find(r => r.status === 'running') ?? project?.replies.findLast(r => r.tasks))?.tasks ?? []) {
     const e = staff.find(e => e.id === task.employee), st = statuses[task.status];
     tasks.append(element('li', `${e.name} · ${task.title} · ${st.symbol} ${st.label}`));
   }
   if (!tasks.children.length) tasks.append(element('li', '아직 맡긴 일이 없습니다. 밤비에게 말해 보세요.'));
+
+  const queue = document.querySelector('#instruction-queue'); queue.replaceChildren();
+  document.querySelector('#queue-notice').textContent = project?.queueNotice ?? '';
+  for (const id of project?.instructionQueue ?? []) {
+    const r = project.replies.find(r => r.id === id);
+    const row = element('li', `${r.prompt}${r.status === 'stopped' ? ' · 나중에 이어감' : ''}`);
+    for (const [label, type] of [['먼저 하기', 'firstInstruction'], ['취소', 'cancelInstruction']]) {
+      const button = element('button', label); button.type = 'button';
+      button.addEventListener('click', () => act({ type, projectId: project.id, replyId: id })); row.append(button);
+    }
+    queue.append(row);
+  }
 
   document.querySelector('#title').textContent = project?.name ?? '프로젝트를 추가해 주세요';
   const panel = document.querySelector('#policy-panel');
@@ -87,8 +99,10 @@ function render(next) {
       reply.append(element('p', `${index + 1}. ${task.title} · ${names[task.employee]} · ${task.model} · ${statuses[task.status]}`));
       if (task.report) reply.append(element('p', `${task.report.passed ? '통과' : '실패'} · ${task.report.summary}${task.report.problems.length ? '\n' + task.report.problems.join('\n') : ''}`));
     }
+    if (r.pausedFiles?.length) reply.append(element('p', `멈춘 지시가 바꾼 파일: ${r.pausedFiles.join(', ')}`));
+    if (r.remainingTasks?.length) reply.append(element('p', `이어 갈 작업: ${r.tasks.filter(t => r.remainingTasks.includes(t.id)).map(t => t.title).join(', ')}`));
     if (r.flowNotice) reply.append(element('p', r.flowNotice));
-    const status = { running: r.activity || '답변 중', done: '끝남', failed: '실패', stopped: '중단됨' }[r.status];
+    const status = { queued: '차례 기다림', running: r.activity || '답변 중', done: '끝남', failed: '실패', stopped: '중단됨' }[r.status];
     reply.append(element('small', r.reason ? `${status} · ${r.reason}` : status));
     for (const saved of r.snapshots ?? []) {
       if (r.status === 'running') continue;
@@ -153,10 +167,11 @@ function render(next) {
   }
   const running = !!project?.replies.some(r => r.status === 'running');
   const employeeRunning = ['running', 'waiting'].includes(employee.status);
-  message.disabled = !project || (selectedEmployee === 'leader' && running); send.disabled = message.disabled;
+  message.disabled = !project; send.disabled = message.disabled;
   message.placeholder = `${employee.name}에게 말해 보세요`;
   stop.hidden = selectedEmployee === 'leader' ? !running : !employeeRunning;
-  send.hidden = selectedEmployee === 'leader' && running;
+  send.hidden = false; send.textContent = selectedEmployee === 'leader' && running ? '줄 세우기' : '보내기';
+  document.querySelector('#first').hidden = selectedEmployee !== 'leader' || !running;
   document.querySelector('#interrupt').hidden = selectedEmployee === 'leader' || !employeeRunning;
   document.querySelector('#history-open').disabled = !project;
   document.querySelector('#clear-open').disabled = !project || running;
@@ -200,6 +215,12 @@ document.querySelector('#interrupt').addEventListener('click', async () => {
   if (sending || composing) return;
   sending = true;
   if (await act({ type: 'tellEmployee', projectId: state.selectedProjectId, employee: selectedEmployee, text: message.value, interrupt: true })) message.value = '';
+  sending = false;
+});
+document.querySelector('#first').addEventListener('click', async () => {
+  if (sending || composing) return;
+  sending = true;
+  if (await act({ type: 'say', projectId: state.selectedProjectId, text: message.value, first: true })) message.value = '';
   sending = false;
 });
 function appendMessages(container, task) {
