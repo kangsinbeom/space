@@ -7,6 +7,11 @@ import { createBrain } from '../dist/brain/index.js';
 import { createFakeRunner } from '../dist/runner/fake.js';
 
 // 파일 검색 도구의 동작만 흉내 낸다. 비밀값 판정은 두뇌가 넘긴 검색 조건을 따른다.
+async function waitFor(check) {
+  for (let i = 0; i < 10000; i++) { if (check()) return; await new Promise(resolve => setImmediate(resolve)); }
+  assert.fail('비동기 저장 뒤 개발 시작을 기다림');
+}
+
 function grep(args) {
   const globs = args.glob.split(' '); const results = [];
   const visit = (folder, prefix = '') => {
@@ -22,9 +27,9 @@ function grep(args) {
   visit(args.path); return results.join('\n');
 }
 
-function fixture(t, confirm = true) {
+async function fixture(t, confirm = true) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'space-developer-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(async () => { brain.act({ type: 'stop', projectId: id }); await result; rmSync(root, { recursive: true, force: true }); });
   const own = join(root, 'project'), other = join(root, 'other'), dataDir = join(root, 'data');
   mkdirSync(own); mkdirSync(other);
   writeFileSync(join(own, 'note.txt'), 'before'); writeFileSync(join(own, '.env'), 'fake');
@@ -42,6 +47,7 @@ function fixture(t, confirm = true) {
   act({ type: 'say', text: '파일을 고치고 시험해 줘' });
   const leader = fake.calls[0];
   const result = leader.input.delegate('note.txt를 고쳐 줘');
+  if (confirm) await waitFor(() => fake.calls.length === 2);
   const developer = fake.calls[1];
   const project = () => brain.getState().projects[0];
   const requests = () => project().permissions ?? [];
@@ -50,7 +56,7 @@ function fixture(t, confirm = true) {
 }
 
 test('합격 1: 팀장은 읽기만 하고 개발 한 명의 수정·읽기·시험 결과를 받아 보고한다', async t => {
-  const f = fixture(t);
+  const f = await fixture(t);
   assert.equal(f.leader.input.role, 'leader'); assert.equal(f.developer.input.role, 'developer');
   assert.equal((await f.leader.use('Edit', { file_path: 'note.txt' })).allowed, false);
   assert.equal((await f.leader.use('Bash', { command: 'npm test' })).allowed, false);
@@ -78,7 +84,7 @@ const asks = [
   'echo $(rm note.txt)', 'echo `rm note.txt`', 'r\\m note.txt', 'python3 -c "print(1)"', 'node -e "console.log(1)"', 'unknown-tool',
 ];
 for (const command of asks) test(`합격 2·7: 허락 전 실행 안 됨 — ${command}`, async t => {
-  const f = fixture(t); const marker = join(f.own, 'executed');
+  const f = await fixture(t); const marker = join(f.own, 'executed');
   const pending = f.developer.use('Bash', { command, description: '맡은 작업에 필요한 실행' }, () => writeFileSync(marker, 'ran'));
   assert.equal(existsSync(marker), false); assert.equal(f.requests().length, 1);
   const request = f.requests()[0];
@@ -89,7 +95,7 @@ for (const command of asks) test(`합격 2·7: 허락 전 실행 안 됨 — ${c
 });
 
 test('합격 3·4·9: 허락은 한 요청에만 쓰이고 거절은 직원에게 전달되며 이력과 시각이 복구된다', async t => {
-  const f = fixture(t); let executions = 0;
+  const f = await fixture(t); let executions = 0;
   const one = f.developer.use('Bash', { command: 'git commit -m change' }, () => executions++);
   const first = f.requests()[0].id; f.advance(); f.answer(true); assert.equal((await one).allowed, true); assert.equal(executions, 1);
   const two = f.developer.use('Bash', { command: 'git commit -m change' }, () => executions++);
@@ -104,7 +110,7 @@ test('합격 3·4·9: 허락은 한 요청에만 쓰이고 거절은 직원에�
 
 test('합격 5: 열 해가 지나도 답할 때까지 기다린 뒤 허락한다', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
-  const f = fixture(t); let ran = false, settled = false;
+  const f = await fixture(t); let ran = false, settled = false;
   const pending = f.developer.use('Bash', { command: 'rm note.txt' }, () => { ran = true; }).then(result => { settled = true; return result; });
   t.mock.timers.tick(10 * 366 * 24 * 60 * 60 * 1000); f.advance(); await Promise.resolve();
   assert.equal(settled, false); assert.equal(ran, false); assert.equal(f.requests()[0].answer, 'pending');
@@ -112,13 +118,13 @@ test('합격 5: 열 해가 지나도 답할 때까지 기다린 뒤 허락한다
 });
 
 for (const command of ['pay-tool charge', '/usr/local/bin/pay-tool charge', "bash -c 'pay-tool charge'", 'rm note.txt && pay-tool charge', 'unknown-tool | pay-tool charge', 'echo $(pay-tool charge)', 'pay-tool    charge', "pay-tool 'charge'", 'cat .env', 'cat token.txt', 'cat note.txt; cat .env', 'cat .env && rm note.txt']) test(`합격 6·7: 금지가 섞이면 허락도 받지 않고 차단 — ${command}`, async t => {
-  const f = fixture(t); let ran = false;
+  const f = await fixture(t); let ran = false;
   assert.equal((await f.developer.use('Bash', { command }, () => { ran = true; })).allowed, false);
   assert.equal(ran, false); assert.deepEqual(f.requests(), []);
 });
 
 test('파일 도구 다섯 가지: 프로젝트 밖·비밀값·바로 가기·새 파일의 실제 상위 폴더 검사', async t => {
-  const f = fixture(t);
+  const f = await fixture(t);
   for (const tool of ['Read', 'Grep', 'Glob', 'Edit', 'Write']) {
     for (const path of ['../other/note.txt', '../other/new/file.txt', 'link/note.txt', 'link/new/file.txt', '.env', 'token.txt', 'alias', '.env/new.txt']) {
       const result = await f.developer.use(tool, { file_path: path, path, pattern: '*' }, () => assert.fail('금지된 파일 작업 실행'));
@@ -133,13 +139,13 @@ test('파일 도구 다섯 가지: 프로젝트 밖·비밀값·바로 가기·�
 });
 
 test('샌드박스 밖 실행은 허락으로 풀 수 없음', async t => {
-  const f = fixture(t);
+  const f = await fixture(t);
   assert.equal((await f.developer.use('Bash', { command: 'npm test', dangerouslyDisableSandbox: true })).allowed, false);
   assert.deepEqual(f.requests(), []);
 });
 
 test('합격 8: 세 목록을 직접 확인하기 전 개발 차단, 읽기 대화는 유지, 없음도 확인 필요', async t => {
-  const f = fixture(t, false);
+  const f = await fixture(t, false);
   assert.equal(f.fake.calls.length, 1); assert.match(await f.result, /세 목록/);
   assert.equal((await f.leader.use('Read', { file_path: 'note.txt' })).allowed, true);
   f.leader.emit({ type: 'done' });
@@ -147,7 +153,7 @@ test('합격 8: 세 목록을 직접 확인하기 전 개발 차단, 읽기 대�
   assert.equal(f.act({ type: 'confirmPolicy', policy, confirmed: { paid: true, services: false, secrets: true } }).ok, false);
   assert.equal(f.act({ ...f.confirmation, policy }).ok, true);
   f.act({ type: 'say', text: '개발에게 맡겨 줘' });
-  const result = f.fake.calls[1].input.delegate('수정'); assert.equal(f.fake.calls.length, 3);
+  const result = f.fake.calls[1].input.delegate('수정'); await waitFor(() => f.fake.calls.length === 3); assert.equal(f.fake.calls.length, 3);
   assert.equal((await f.fake.calls[2].use('Read', { file_path: '.env' })).allowed, false);
   assert.equal(f.act(f.confirmation).ok, false);
   f.fake.calls[2].emit({ type: 'done' }); await result;
@@ -155,7 +161,7 @@ test('합격 8: 세 목록을 직접 확인하기 전 개발 차단, 읽기 대�
 });
 
 test('합격 9: 재시작한 뒤 기다리던 허락은 무효이며 다시 허락해도 실행하지 않는다', async t => {
-  const f = fixture(t); let ran = false;
+  const f = await fixture(t); let ran = false;
   void f.developer.use('Bash', { command: 'rm note.txt' }, () => { ran = true; });
   const id = f.requests()[0].id;
   const fake = createFakeRunner(); const reboot = f.make(fake.runner);
@@ -167,7 +173,7 @@ test('합격 9: 재시작한 뒤 기다리던 허락은 무효이며 다시 허�
 });
 
 test('중단하면 개발도 중단하고 허락 대기를 무효로 돌려주며 늦은 요청은 차단', async t => {
-  const f = fixture(t); let ran = false;
+  const f = await fixture(t); let ran = false;
   const pending = f.developer.use('Bash', { command: 'rm note.txt' }, () => { ran = true; });
   f.act({ type: 'stop' });
   assert.equal((await pending).allowed, false); assert.equal(ran, false); assert.equal(f.requests()[0].answer, 'invalid');
@@ -175,8 +181,8 @@ test('중단하면 개발도 중단하고 허락 대기를 무효로 돌려주�
   assert.equal((await f.developer.input.authorize('Bash', { command: 'rm note.txt' })).allowed, false);
 });
 
-test('기존 office.json의 대화를 잃지 않고 목록 확인을 새로 받는다', t => {
-  const f = fixture(t, false); f.leader.emit({ type: 'text', text: '기존 답' }); f.leader.emit({ type: 'done' });
+test('기존 office.json의 대화를 잃지 않고 목록 확인을 새로 받는다', async t => {
+  const f = await fixture(t, false); f.leader.emit({ type: 'text', text: '기존 답' }); f.leader.emit({ type: 'done' });
   const project = f.project(); delete project.policy; delete project.permissions; delete project.developer;
   writeFileSync(join(f.dataDir, 'office.json'), JSON.stringify({ projects: [project], selectedProjectId: f.id }));
   const fake = createFakeRunner(); const reboot = f.make(fake.runner);
@@ -186,14 +192,14 @@ test('기존 office.json의 대화를 잃지 않고 목록 확인을 새로 받�
 });
 
 test('파일 도구가 실제로 쓰는 경로 필드를 검사하고 Glob의 비밀값 이름도 차단', async t => {
-  const f = fixture(t);
+  const f = await fixture(t);
   for (const tool of ['Read', 'Edit', 'Write']) assert.equal((await f.developer.use(tool, { file_path: '../other/note.txt', path: 'note.txt' })).allowed, false);
   for (const tool of ['Grep', 'Glob']) assert.equal((await f.developer.use(tool, { file_path: 'note.txt', path: '../other', pattern: '*' })).allowed, false);
   for (const pattern of ['.env', 'token.txt', '**/.env', '../*', 'link/*.txt', 'link/new/*.txt', 'alias']) assert.equal((await f.developer.use('Glob', { pattern })).allowed, false);
 });
 
 test('구독 상태에도 허락 요청과 답이 반영되고 복사본 변경은 원본을 바꾸지 못함', async t => {
-  const f = fixture(t); const changes = [];
+  const f = await fixture(t); const changes = [];
   f.brain.subscribe(state => changes.push(state));
   const pending = f.developer.use('Bash', { command: 'rm note.txt' });
   assert.equal(changes.at(-1).projects[0].permissions[0].answer, 'pending');
@@ -204,7 +210,7 @@ test('구독 상태에도 허락 요청과 답이 반영되고 복사본 변경�
 });
 
 test('허락 대기 중 실행기가 중단되면 무효로 전달하고 개발 실패를 팀장에게 돌려준다', async t => {
-  const f = fixture(t); const abort = new AbortController();
+  const f = await fixture(t); const abort = new AbortController();
   const pending = f.developer.input.authorize('Bash', { command: 'git push' }, abort.signal);
   abort.abort(); assert.equal((await pending).allowed, false); assert.equal(f.requests()[0].answer, 'invalid');
   f.developer.emit({ type: 'failed', reason: '샌드박스를 켤 수 없습니다.' });
@@ -213,7 +219,7 @@ test('허락 대기 중 실행기가 중단되면 무효로 전달하고 개발 
 });
 
 test('폴더 Grep의 실제 결과에서 기본·사용자 비밀값과 하위 경로를 제외한다', async t => {
-  const f = fixture(t);
+  const f = await fixture(t);
   mkdirSync(join(f.own, 'private'));
   writeFileSync(join(f.own, 'private/config.txt'), 'PRIVATE_MARKER');
   writeFileSync(join(f.own, 'private/public.txt'), 'PUBLIC_MARKER');
@@ -229,11 +235,11 @@ test('폴더 Grep의 실제 결과에서 기본·사용자 비밀값과 하위 �
 });
 
 test('비밀값 목록이 바로 가기를 가리켜도 원래 파일과 폴더 검색에서 차단한다', async t => {
-  const f = fixture(t, false); f.leader.emit({ type: 'done' });
+  const f = await fixture(t, false); f.leader.emit({ type: 'done' });
   symlinkSync(join(f.own, 'note.txt'), join(f.own, 'private-link'));
   f.act({ ...f.confirmation, policy: { paid: [], services: [], secrets: ['private-link'] } });
   f.act({ type: 'say', text: '개발에게 맡겨 줘' });
-  const result = f.fake.calls[1].input.delegate('수정'); const developer = f.fake.calls[2];
+  const result = f.fake.calls[1].input.delegate('수정'); await waitFor(() => f.fake.calls.length === 3); const developer = f.fake.calls[2];
   assert.equal((await developer.use('Read', { file_path: 'note.txt' })).allowed, false);
   let output = '';
   await developer.use('Grep', { pattern: 'before', glob: '**/*' }, args => {
@@ -243,21 +249,21 @@ test('비밀값 목록이 바로 가기를 가리켜도 원래 파일과 폴더 
 });
 
 for (const command of ['npm test 2>&1 | tail -20', 'npm test; echo "exit=$?"', 'cd src && ls 2>/dev/null', 'python3 -m pytest -q']) test(`평범한 시험 명령은 묻지 않는다: ${command}`, async t => {
-  const f = fixture(t);
+  const f = await fixture(t);
   assert.equal((await f.developer.use('Bash', { command })).allowed, true); assert.deepEqual(f.requests(), []);
 });
 for (const command of ['npm test 2>/dev/null; rm note.txt', 'echo hi 2>note.txt', 'echo hi >/dev/null2', 'echo $HOME']) test(`출력 표기를 빼도 위험한 명령은 묻는다: ${command}`, async t => {
-  const f = fixture(t); const pending = f.developer.use('Bash', { command, description: '정리가 필요함' });
+  const f = await fixture(t); const pending = f.developer.use('Bash', { command, description: '정리가 필요함' });
   assert.match(f.requests()[0].reason, /정리가 필요함/); f.answer(false); assert.equal((await pending).allowed, false);
 });
 
 test('인터넷 연결은 어디인지 보여 주고 묻는다', async t => {
-  const f = fixture(t); const pending = f.developer.use('SandboxNetworkAccess', { host: 'example.com' });
+  const f = await fixture(t); const pending = f.developer.use('SandboxNetworkAccess', { host: 'example.com' });
   assert.match(f.requests()[0].reason, /example\.com/); f.answer(false); assert.equal((await pending).allowed, false);
 });
 
 test('푸시 도구는 정해진 꼴만 묻고 나머지는 막으며, Git 설정은 고칠 수 없다', async t => {
-  const f = fixture(t); const push = command => f.developer.use('mcp__office__push', { command });
+  const f = await fixture(t); const push = command => f.developer.use('mcp__office__push', { command });
   for (const command of ['git push --force origin main', 'git push origin +main', 'git push origin :main', 'git push origin main; rm note.txt', 'git push -u origin main', 'git push ext::sh main', 'git push origin main\nrm note.txt'])
     assert.equal((await push(command)).allowed, false, command);
   assert.deepEqual(f.requests(), []);

@@ -54,6 +54,14 @@ function render(next) {
     reply.append(element('strong', '팀장'), element('p', r.text));
     const status = { running: r.activity || '답변 중', done: '끝남', failed: '실패', stopped: '중단됨' }[r.status];
     reply.append(element('small', r.reason ? `${status} · ${r.reason}` : status));
+    for (const saved of r.snapshots ?? []) {
+      if (r.status === 'running') continue;
+      const button = element('button', saved.undo ? '되돌린 것을 다시 되돌리기' : '작업 전으로 되돌리기');
+      button.disabled = project.replies.some(r => r.status === 'running') || ['running', 'waiting'].includes(project.developer?.status);
+      button.addEventListener('click', () => act({ type: 'previewRestore', projectId: project.id, snapshotId: saved.id }));
+      reply.append(button);
+    }
+    if (r.snapshots?.length) reply.append(element('p', `저장·복구 제외: .git, 비밀값 파일, node_modules, .venv${r.snapshotExcluded?.length ? '\n' + r.snapshotExcluded.join(', ') : ''}. 제외한 파일은 되돌릴 수 없습니다.`));
     conversation.append(user, reply);
   }
   for (const request of project?.permissions ?? []) {
@@ -68,6 +76,34 @@ function render(next) {
       }
     } else card.append(element('p', `${{ allow: '허락함', deny: '거절함', invalid: '무효 · 실행하지 않음' }[request.answer]} · ${request.answeredAt}`));
     conversation.append(card);
+  }
+  if (project?.snapshotNotice) conversation.append(element('p', project.snapshotNotice));
+  if (project?.restorePreview) {
+    const preview = project.restorePreview;
+    const card = element('article', '', 'permission');
+    card.append(element('strong', '되돌리면 바뀔 파일'));
+    if (preview.notice) card.append(element('p', preview.notice));
+    for (const conflict of [false, true]) {
+      const files = preview.files.filter(f => f.conflict === conflict);
+      if (!files.length) continue;
+      card.append(element('p', conflict ? '작업 뒤 고친 파일 · 덮어쓰기 확인 필요' : '작업에서 바뀐 파일'));
+      const list = element('ul');
+      for (const file of files) list.append(element('li', `${file.path} · ${file.action === 'remove' ? '삭제' : '복구'}${file.blocked ? ' · ' + file.blocked : ''}`));
+      card.append(list);
+    }
+    if (!preview.files.length) card.append(element('p', '바뀔 파일이 없습니다.'));
+    card.append(element('p', `저장·복구 제외: .git, 비밀값 파일, node_modules, .venv${preview.excluded.length ? '\n' + preview.excluded.join(', ') : ''}. 제외한 파일은 되돌릴 수 없습니다.`));
+    const conflicts = preview.files.filter(f => f.conflict && !f.blocked);
+    const label = element('label', '');
+    const checkbox = element('input'); checkbox.type = 'checkbox';
+    label.append(checkbox, document.createTextNode('작업 뒤 고친 파일도 덮어쓰거나 삭제합니다.'));
+    if (conflicts.length) card.append(label);
+    const confirm = element('button', '확인하고 되돌리기');
+    const busy = project.replies.some(r => r.status === 'running') || ['running', 'waiting'].includes(project.developer?.status);
+    confirm.disabled = busy || !preview.files.some(f => !f.blocked) || !!conflicts.length;
+    checkbox.addEventListener('change', () => { confirm.disabled = busy || !checkbox.checked; });
+    confirm.addEventListener('click', () => { confirm.disabled = true; act({ type: 'confirmRestore', projectId: project.id, token: preview.token, overwrite: checkbox.checked }).then(ok => { if (!ok) confirm.disabled = busy || (!!conflicts.length && !checkbox.checked); }); });
+    card.append(confirm); conversation.append(card);
   }
   if (project?.developer) conversation.append(element('p', `개발 · ${{ running: '작업 중', waiting: '허락 기다림', done: '완료', failed: '실패' }[project.developer.status]}`));
   const running = !!project?.replies.some(r => r.status === 'running');

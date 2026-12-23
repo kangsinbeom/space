@@ -17,6 +17,8 @@ function isAction(value: unknown): value is Action {
   const a = value as Record<string, unknown>;
   if (a.type === 'addProject') return typeof a.path === 'string';
   if (typeof a.projectId !== 'string') return false;
+  if (a.type === 'previewRestore') return typeof a.snapshotId === 'string';
+  if (a.type === 'confirmRestore') return typeof a.token === 'string' && typeof a.overwrite === 'boolean';
   if (a.type === 'answerPermission') return typeof a.requestId === 'string' && typeof a.allow === 'boolean';
   if (a.type === 'confirmPolicy') {
     const policy = a.policy as Record<string, unknown> | undefined;
@@ -57,7 +59,7 @@ else {
         return result.canceled ? null : result.filePaths[0] ?? null;
       }
       if (!isAction(action)) return { ok: false, reason: '알 수 없는 요청입니다.' };
-      try { return brain.act(action); }
+      try { return await brain.act(action); }
       catch { return { ok: false, reason: '대화를 저장하지 못했습니다. 앱 저장 폴더의 공간과 권한을 확인해 주세요.' }; }
     });
     openWindow();
