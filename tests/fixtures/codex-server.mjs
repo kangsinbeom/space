@@ -13,6 +13,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     process.stdout.write(s.slice(0, 6)); setImmediate(() => process.stdout.write(s.slice(6)));
   } else if (m.method === 'account/read') send({ id: m.id, result: { account: mode === 'logged-out' ? null : { type: 'chatgpt' }, requiresOpenaiAuth: true } });
   else if (['thread/start', 'thread/resume'].includes(m.method)) {
+    if (mode === 'missing-thread' && m.method === 'thread/resume') { send({ id: m.id, error: { message: 'thread not found' } }); return; }
     send({ id: m.id, result: { thread: { id: 'fake-thread' }, activePermissionProfile: { id: mode === 'profile' ? ':read-only' : 'space-read', extends: mode === 'extends' ? ':workspace' : null }, approvalPolicy: mode === 'approval' ? 'on-request' : 'never', approvalsReviewer: mode === 'reviewer' ? 'auto_review' : 'user' } });
   } else if (m.method === 'turn/start') {
     send({ id: m.id, result: { turn: { id: 'fake-turn' } } });

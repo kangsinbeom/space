@@ -16,7 +16,7 @@ export type Reply = {
   id: string; prompt: string; text: string; activity: string;
   status: 'queued' | 'running' | 'done' | 'failed' | 'stopped'; reason?: string; createdAt: string;
   sessionId?: string; phase?: 'planning' | 'work' | 'report'; repairs?: number; remainingTasks?: string[]; pausedFiles?: string[]; question?: string;
-  tasks?: Task[]; flowNotice?: string; direct?: Role; answerTo?: string;
+  recovery?: boolean; resumed?: boolean; tasks?: Task[]; flowNotice?: string; direct?: Role; answerTo?: string;
   snapshots?: SavedSnapshot[]; snapshotExcluded?: string[];
 };
 export type Permission = { id: string; replyId: string; employee: string; tool: string; input: Record<string, unknown>; command: string; reason: string; requestedAt: string; answeredAt?: string; answer: 'pending' | 'allow' | 'deny' | 'invalid' };
@@ -25,6 +25,8 @@ export type Project = { employeeNames?: Record<Role, string>; id: string; name: 
 export type OfficeNotification = { id: string; projectId: string; replyId: string; kind: 'permission' | 'review' | 'blocked' | 'done'; title: string; body: string };
 export type State = { projects: Project[]; selectedProjectId?: string; employeeLimit: number; notificationGuideSeen?: boolean; notifications?: OfficeNotification[]; background?: { working: number; waiting: number; unfinished: boolean }; notificationTarget?: { id: string; projectId: string; replyId: string } };
 export type Action =
+  | { type: 'checkRuns' }
+  | { type: 'answerRecovery'; projectId: string; replyId: string; resume: boolean }
   | { type: 'acknowledgeNotifications' }
   | { type: 'viewConversation'; projectId?: string; employee?: Role }
   | { type: 'openConversation'; projectId: string; replyId: string }
@@ -93,7 +95,7 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
     save(); for (const fn of listeners) fn(getState());
   };
   for (const p of state.projects) for (const r of p.replies) if (r.status === 'running') {
-    r.status = 'stopped'; r.activity = ''; r.reason = '앱이 닫혀 답변이 중단되었습니다.';
+    markRecovery(r);
   }
   for (const p of state.projects) {
     p.employeeNames ??= { ...initialNames };
@@ -101,15 +103,24 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
     for (const r of p.replies) if (r.snapshots) r.snapshots = r.snapshots.filter(s => Date.parse(now()) - Date.parse(s.createdAt) < 30 * 86400000);
     p.memos = Object.fromEntries((Object.keys(employeeNames) as Role[]).map(role => [role, memos.read(p.id, role)]));
     p.employees ??= idleEmployees();
-    for (const employee of Object.values(p.employees)) if (['running', 'queued', 'waiting'].includes(employee.status)) employee.status = 'failed';
-    for (const reply of p.replies) for (const task of reply.tasks ?? []) if (['running', 'queued', 'waiting'].includes(task.status)) task.status = 'failed';
+    for (const employee of Object.values(p.employees)) if (['running', 'queued', 'waiting'].includes(employee.status)) employee.status = 'stopped';
+    for (const reply of p.replies) for (const task of reply.tasks ?? []) if (reply.recovery && ['running', 'queued', 'waiting'].includes(task.status)) task.status = 'stopped';
     for (const request of p.permissions ?? []) if (request.answer === 'pending') { request.answer = 'invalid'; request.answeredAt = now(); }
   }
   save();
 
+  function markRecovery(r: Reply) {
+    r.recovery = true; r.status = 'stopped'; r.activity = '';
+    r.reason = '일이 멈췄습니다. 이어서 할까요?';
+    r.remainingTasks = r.tasks?.filter(t => ['running', 'queued', 'waiting', 'stopped'].includes(t.status)).map(t => t.id);
+    if (r.phase === 'planning' && r.tasks) r.phase = 'work';
+  }
+
   // 실행기 시작과 허락 답 전달만 줄 세운다. 실행기의 실제 정지는 가정하지 않는다.
   const permissionSeats = new Map<string, { pause(): void; resume(run: () => void, cancel: () => void): void }>();
   const occupied = new Set<object>();
+  const sessions = new Map<string, object>();
+  const runs = new Set<{ check(): void }>();
   const seatQueue: { owner: object; run(): void }[] = [];
   let drainingSeats = false;
   function drainSeats() {
@@ -125,7 +136,16 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
   function limitedRunner(p: Project, r: Reply): Runner {
     return { start(input, emit) {
       const owner = {}, role = input.role!, key = `${p.id}:${role}`;
-      let closed = false, handle: Running | undefined;
+      let closed = false, handle: Running | undefined, session = input.sessionId;
+      const claim = (id: string) => {
+        if (sessions.has(id) && sessions.get(id) !== owner) return false;
+        if (session && sessions.get(session) === owner) sessions.delete(session);
+        session = id; sessions.set(id, owner); return true;
+      };
+      const run = { check() {
+        if (!closed && handle?.alive && !handle.alive()) { stop(); emit({ type: 'interrupted' }); }
+      } };
+      runs.add(run);
       const pendingAnswers: { run(): void; cancel(): void }[] = [];
       const messages: [string, string][] = [];
       const status = (value: 'queued' | 'running') => {
@@ -144,7 +164,8 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
       };
       const stop = () => {
         if (closed) return;
-        closed = true;
+        closed = true; runs.delete(run);
+        if (session && sessions.get(session) === owner) sessions.delete(session);
         for (let i = seatQueue.length - 1; i >= 0; i--) if (seatQueue[i].owner === owner) seatQueue.splice(i, 1);
         if (permissionSeats.get(key) === seat) permissionSeats.delete(key);
         for (const answer of pendingAnswers.splice(0)) answer.cancel();
@@ -160,9 +181,11 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
       enter(() => {
         permissionSeats.set(key, seat);
         try {
+          if (session && !claim(session)) { stop(); emit({ type: 'failed', reason: '이 대화는 이미 다른 곳에서 열려 있습니다.' }); return; }
           const started = runner.start(input, event => {
             if (closed) return;
-            if (event.type === 'done' || event.type === 'failed') stop();
+            if (event.type === 'session' && !claim(event.sessionId)) { stop(); emit({ type: 'failed', reason: '이 대화는 이미 다른 곳에서 열려 있습니다.' }); return; }
+            if (event.type === 'done' || event.type === 'failed' || event.type === 'interrupted') stop();
             emit(event);
           });
           handle = started;
@@ -255,7 +278,7 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
     flows.set(p.id, flow); publish(); flow.start();
   }
   function drain(p: Project) {
-    if (flows.has(p.id) || p.queueNotice || restoring.has(p.id)) return;
+    if (flows.has(p.id) || p.queueNotice || p.replies.some(r => r.recovery) || restoring.has(p.id)) return;
     const id = p.instructionQueue?.shift();
     if (id) start(p, p.replies.find(r => r.id === id)!);
   }
@@ -276,6 +299,7 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
   }
 
   function act(action: Action): Result | Promise<Result> {
+    if (action.type === 'checkRuns') { for (const run of [...runs]) run.check(); publish(); return { ok: true }; }
     if (action.type === 'acknowledgeNotifications') { state.notificationGuideSeen = true; publish(); return { ok: true }; }
     if (action.type === 'viewConversation') {
       viewing = { projectId: action.projectId, employee: action.employee }; return { ok: true };
@@ -300,6 +324,14 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
     }
     const p = state.projects.find(p => p.id === action.projectId);
     if (!p) return { ok: false, reason: '프로젝트를 먼저 골라 주세요.' };
+    if (action.type === 'answerRecovery') {
+      const r = p.replies.find(r => r.id === action.replyId && r.recovery);
+      if (!r || flows.has(p.id)) return { ok: false, reason: '멈춘 작업을 정리하는 중이거나 이미 답했습니다.' };
+      delete r.recovery; delete r.reason;
+      if (action.resume) { r.resumed = true; start(p, r); }
+      else { r.reason = '사용자가 이어 하지 않아 중단되었습니다.'; delete r.remainingTasks; drain(p); publish(); }
+      return { ok: true };
+    }
     if (action.type === 'renameEmployee') {
       const name = action.name.trim();
       if (!Object.hasOwn(employeeNames, action.employee) || !name || [...name].length > 12) return { ok: false, reason: '직원 이름은 1~12자로 적어 주세요.' };
@@ -315,6 +347,7 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
     }
     if (action.type === 'selectProject') { state.selectedProjectId = p.id; delete state.notificationTarget; publish(); return { ok: true }; }
     if (restoring.has(p.id)) return { ok: false, reason: '파일 상태를 확인하거나 되돌리는 중입니다.' };
+    if (p.replies.some(r => r.recovery) && ['say', 'tellEmployee', 'firstInstruction', 'clearHistory', 'removeProject', 'previewRestore', 'confirmRestore'].includes(action.type)) return { ok: false, reason: '멈춘 일을 이어서 할지 먼저 답해 주세요.' };
     if (action.type === 'removeProject') {
       if (flows.has(p.id) || p.replies.some(r => r.status === 'running') || p.instructionQueue?.length) return { ok: false, reason: '일을 마치거나 기다리는 지시를 취소한 뒤 빼 주세요.' };
       state.projects = state.projects.filter(project => project.id !== p.id);

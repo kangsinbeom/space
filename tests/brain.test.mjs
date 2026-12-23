@@ -86,7 +86,10 @@ test('죽을 때 진행 중이던 답은 중단됨으로 저장하고 글과 대
   const p = reboot.getState().projects[0];
   assert.equal(p.replies[0].status, 'stopped'); assert.equal(p.replies[0].text, '일부 답');
   assert.equal(JSON.parse(readFileSync(join(f.dataDir, 'office.json'), 'utf8')).projects[0].replies[0].status, 'stopped');
-  reboot.act({ type: 'say', projectId: id, text: '계속' }); assert.equal(fake.calls[0].input.sessionId, undefined);
+  assert.equal(reboot.act({ type: 'say', projectId: id, text: '계속' }).ok, false);
+  assert.equal(fake.calls.length, 0);
+  reboot.act({ type: 'answerRecovery', projectId: id, replyId: p.replies[0].id, resume: true });
+  assert.equal(fake.calls[0].input.sessionId, 'unfinished');
   assert.equal(p.replies[0].sessionId, 'unfinished');
 });
 test('없는 폴더·파일·실제 경로가 같은 바로 가기·저장 폴더 포함 프로젝트 거절', t => {

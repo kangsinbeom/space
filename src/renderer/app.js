@@ -135,6 +135,15 @@ function render(next) {
     if (r.pausedFiles?.length) reply.append(element('p', `멈춘 지시가 바꾼 파일: ${r.pausedFiles.join(', ')}`));
     if (r.remainingTasks?.length) reply.append(element('p', `이어 갈 작업: ${r.tasks.filter(t => r.remainingTasks.includes(t.id)).map(t => t.title).join(', ')}`));
     if (r.flowNotice) reply.append(element('p', r.flowNotice));
+    if (r.recovery) {
+      reply.append(element('p', '멈춤 · 이어서 할까요?'));
+      for (const [label, resume] of [['이어서 하기', true], ['하지 않기', false]]) {
+        const button = element('button', label);
+        button.disabled = r.status === 'running';
+        button.addEventListener('click', () => act({ type: 'answerRecovery', projectId: project.id, replyId: r.id, resume }));
+        reply.append(button);
+      }
+    }
     const status = { queued: '차례 기다림', running: r.activity || '답변 중', done: '끝남', failed: '실패', stopped: '중단됨' }[r.status];
     reply.append(element('small', r.reason ? `${status} · ${r.reason}` : status));
     for (const saved of r.snapshots ?? []) {

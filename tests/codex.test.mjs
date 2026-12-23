@@ -29,7 +29,7 @@ async function fixture(t, mode = '', executable = 'fake') {
   const reply = () => state().replies.at(-1);
   const messages = async () => { try { return (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse); } catch { return []; } };
   const start = (role = 'researcher') => { act({ type: 'say', text: '조사해 주세요' }); const leader = fake.calls[0]; assert.match(leader.input.plan([{ employee: role, title: '읽기 작업', prompt: '읽고 보고하세요', modifiesCode: false }]), /계획을 받았/); leader.emit({ type: 'done' }); };
-  return { act, state, reply, messages, fake, start, projectPath, dataDir, brain };
+  return { act, state, reply, messages, fake, start, projectPath, dataDir, brain, codex };
 }
 
 test('#18 연결·요약: stdio 초기화, 전용 프로필·default_permissions·never·user·출력 형식 지정, 기본 모델 유지', async t => {
@@ -95,4 +95,18 @@ test('Codex 시작 중 추가 지시도 차례 번호를 받은 뒤 전달한다
   f.act({ type: 'tellEmployee', employee: 'researcher', text: '시작 중 지시' });
   await waitFor(() => f.reply().tasks[0].messages[0].status === 'read');
   assert.equal((await f.messages()).find(m => m.method === 'turn/steer').params.input[0].text, '시작 중 지시');
+});
+
+
+test('저장한 Codex 대화가 없어졌으면 같은 하던 내용 요약으로 새 대화를 시작한다', async t => {
+  const f = await fixture(t, 'missing-thread'), events = [];
+  const handle = f.codex.start({ projectPath: f.projectPath, role: 'researcher', sessionId: 'lost-thread', prompt: '하던 조사와 읽은 자료 요약', policy: { paid: [], services: [], secrets: [] } }, event => events.push(event));
+  t.after(() => handle.stop());
+  await waitFor(() => events.some(e => e.type === 'done' || e.type === 'failed'));
+  assert.equal(events.at(-1).type, 'done');
+  const messages = await f.messages();
+  assert.ok(messages.some(m => m.method === 'thread/resume' && m.params.threadId === 'lost-thread'));
+  const fresh = messages.find(m => m.method === 'thread/start'); assert.ok(fresh); assert.equal(fresh.params.threadId, undefined);
+  assert.equal(fresh.params.permissions, 'space-read'); assert.equal(fresh.params.approvalPolicy, 'never');
+  assert.equal(messages.find(m => m.method === 'turn/start').params.input[0].text, '하던 조사와 읽은 자료 요약');
 });

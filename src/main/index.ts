@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, powerMonitor } from 'electron';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { createBrain } from '../brain/index.js';
@@ -17,6 +17,7 @@ const pageUrl = new URL('../../src/renderer/index.html', import.meta.url).href;
 function isAction(value: unknown): value is Action {
   if (!value || typeof value !== 'object') return false;
   const a = value as Record<string, unknown>;
+  if (a.type === 'checkRuns') return true;
   if (a.type === 'acknowledgeNotifications') return true;
   if (a.type === 'viewConversation') return (a.projectId === undefined || typeof a.projectId === 'string') && (a.employee === undefined || ['leader', 'researcher', 'developer', 'tester', 'reviewer'].includes(String(a.employee)));
   if (a.type === 'addProject') return typeof a.path === 'string';
@@ -30,6 +31,7 @@ function isAction(value: unknown): value is Action {
   if (a.type === 'stopEmployee' || a.type === 'tellEmployee') return ['researcher', 'developer', 'tester', 'reviewer'].includes(String(a.employee)) && (a.type === 'stopEmployee' || (typeof a.text === 'string' && (a.interrupt === undefined || typeof a.interrupt === 'boolean')));
   if (a.type === 'previewRestore') return typeof a.snapshotId === 'string';
   if (a.type === 'confirmRestore') return typeof a.token === 'string' && typeof a.overwrite === 'boolean';
+  if (a.type === 'answerRecovery') return typeof a.replyId === 'string' && typeof a.resume === 'boolean';
   if (a.type === 'answerPermission') return typeof a.requestId === 'string' && typeof a.allow === 'boolean';
   if (a.type === 'confirmPolicy') {
     const policy = a.policy as Record<string, unknown> | undefined;
@@ -56,9 +58,10 @@ function showWindow() {
 }
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     const dataDir = app.getPath('userData');
     processes = createProcesses(dataDir);
+    await processes.ready;
     let env: NodeJS.ProcessEnv = process.env;
     let environmentError: string | undefined;
     try { env = loginEnvironment(); } catch (e) { environmentError = e instanceof Error ? e.message : '실행 환경을 읽지 못했습니다.'; }
@@ -66,6 +69,7 @@ else {
       ? { start() { throw new Error(environmentError); } }
       : createEmployeeRunner({ claude: findClaude(env), codex: findCodex(env), env, processes });
     brain = createBrain({ dataDir, runner, now: () => new Date().toISOString() });
+    powerMonitor.on('resume', () => { brain.act({ type: 'checkRuns' }); });
     background = createBackground(brain, showWindow, () => window?.hide(), () => processes?.close());
     brain.subscribe(state => { for (const win of BrowserWindow.getAllWindows()) win.webContents.send('office:state', state); });
     for (const channel of ['act', 'getState', 'pickFolder', 'testNotification', 'openNotificationSettings']) ipcMain.handle(`office:${channel}`, async (event, action: unknown) => {

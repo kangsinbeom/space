@@ -169,7 +169,8 @@ test('합격 9: 재시작한 뒤 기다리던 허락은 무효이며 다시 허�
   const fake = createFakeRunner(); const reboot = f.make(fake.runner);
   const project = reboot.getState().projects[0];
   assert.equal(project.permissions[0].answer, 'invalid'); assert.ok(project.permissions[0].answeredAt);
-  assert.equal(project.employees.developer.status, 'failed'); assert.equal(project.replies[0].status, 'stopped');
+  assert.equal(project.employees.developer.status, 'stopped'); assert.equal(project.replies[0].status, 'stopped');
+  assert.equal(project.replies[0].recovery, true);
   assert.equal(reboot.act({ type: 'answerPermission', projectId: f.id, requestId: id, allow: true }).ok, false);
   assert.equal(fake.calls.length, 0); assert.equal(ran, false);
 });

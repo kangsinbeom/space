@@ -40,3 +40,31 @@ test('Claude 추가 지시는 SDK 입력 흐름에 들어가며 실제 소비 UU
   `], { cwd: process.cwd(), encoding: 'utf8', timeout: 10000 });
   assert.equal(result.status, 0, result.stderr + result.stdout);
 });
+
+test('저장한 Claude 대화가 없어졌으면 하던 내용 요약을 유지해 새 대화로 시작한다', () => {
+  const result = spawnSync(process.execPath, ['--experimental-test-module-mocks', '--input-type=module', '-e', `
+    import { mock } from 'node:test';
+    import assert from 'node:assert/strict';
+    const calls = [], events = [];
+    mock.module('@anthropic-ai/claude-agent-sdk', { namedExports: {
+      tool: () => ({}), createSdkMcpServer: () => ({}),
+      query: ({prompt, options}) => (async function* () {
+        const message = (await prompt[Symbol.asyncIterator]().next()).value;
+        calls.push({ options, prompt: message.message.content });
+        if (options.resume) yield { type:'result', subtype:'error_during_execution', errors:['No conversation found'], session_id:options.resume };
+        else {
+          yield { type:'system', session_id:'fresh' };
+          yield { type:'result', subtype:'success', is_error:false };
+        }
+      })(),
+    }});
+    const { createClaudeRunner } = await import('./dist/runner/claude.js');
+    const runner = createClaudeRunner({executable:'fake',env:{},processes:{stop(){}}});
+    const handle = runner.start({projectPath:process.cwd(),role:'developer',sessionId:'lost',prompt:'남은 작업과 멈추기 전 읽은 내용 요약'}, e=>events.push(e));
+    while (!events.some(e=>e.type==='done')) await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(calls.length,2);assert.equal(calls[0].options.resume,'lost');assert.equal(calls[1].options.resume,undefined);
+    assert.equal(calls[1].prompt,calls[0].prompt);assert.match(calls[1].prompt,/멈추기 전 읽은 내용/);
+    assert.ok(events.some(e=>e.type==='session'&&e.sessionId==='fresh'));handle.stop();
+  `], { encoding: 'utf8', timeout: 10000 });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+});

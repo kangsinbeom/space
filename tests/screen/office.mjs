@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import electron from 'electron';
 const root = mkdtempSync(join(tmpdir(), 'space-office-screen-'));
-const shots = resolve('.scratch/issue-24'); mkdirSync(shots, { recursive: true });
+const shots = resolve('.scratch/screens'); mkdirSync(shots, { recursive: true });
 writeFileSync(join(root, 'preload.cjs'), `const {contextBridge,ipcRenderer}=require('electron');contextBridge.exposeInMainWorld('office',{getState:()=>ipcRenderer.invoke('get'),act:a=>ipcRenderer.invoke('act',a),pickFolder:async()=>null,testNotification:()=>ipcRenderer.invoke('notification-test'),openNotificationSettings:()=>ipcRenderer.invoke('notification-settings'),subscribe:fn=>{ipcRenderer.on('state',(_,s)=>fn(s));return()=>{}}});`);
 const main = `
 import {app,BrowserWindow,ipcMain} from 'electron';
@@ -193,6 +193,13 @@ await set(notified,12);await win.webContents.executeJavaScript('document.querySe
 state.notificationTarget={id:'notification-click',projectId:'p',replyId:'old'};win.webContents.send('state',state);await pause(150);
 await check('알림을 누르면 다른 직원과 설정에서 나와 해당 팀장 대화를 연다',()=>!document.querySelector('#settings').open&&document.querySelector('#employee-title').innerText.includes('밤비')&&!!document.querySelector('#conversation [data-reply-id="old"]'));
 await shot('15-알림클릭-대화.png');
+
+const interrupted=project();interrupted.replies=[{id:'interrupted',prompt:'멈춘 작업',text:'읽던 내용',status:'stopped',recovery:true,reason:'일이 멈췄습니다. 이어서 할까요?'}];
+await set(interrupted,12);
+await check('팀장 대화에 멈춤과 이어서 할까요와 두 선택을 보인다',()=>{const c=document.querySelector('#conversation');return c.innerText.includes('멈춤')&&c.innerText.includes('이어서 할까요?')&&['이어서 하기','하지 않기'].every(t=>[...c.querySelectorAll('button')].some(b=>b.textContent===t&&!b.disabled))});
+await shot('16-멈춘일-이어하기.png');
+await win.webContents.executeJavaScript('[...document.querySelectorAll("#conversation button")].find(b=>b.textContent==="이어서 하기").click()');await action('answerRecovery');assert.equal(actions.at(-1).resume,true);assert.equal(actions.at(-1).replyId,'interrupted');
+await win.webContents.executeJavaScript('[...document.querySelectorAll("#conversation button")].find(b=>b.textContent==="하지 않기").click()');await pause(50);await action('answerRecovery');assert.equal(actions.at(-1).resume,false);
 
 win.setSize(1100,900);await win.loadFile(${JSON.stringify(resolve('.scratch/issue-19/시안.html'))});await pause(250);await shot('0-선택시안.png');
 console.log('직원 대화·기록 지우기를 포함한 화면 캡처와 시안 저장 완료');

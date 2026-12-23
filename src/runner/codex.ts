@@ -113,12 +113,19 @@ export function createCodexRunner({ executable, env, processes }: {
         send({ method: 'initialized' });
         const account = await call<{ account: unknown; requiresOpenaiAuth: boolean }>('account/read', { refreshToken: false });
         if (!account.account && account.requiresOpenaiAuth) throw new Error('not logged in');
-        const thread = await call<ThreadResponse>(input.sessionId ? 'thread/resume' : 'thread/start', {
+        const params = {
           ...(input.sessionId ? { threadId: input.sessionId } : {}), cwd: input.projectPath,
           permissions: profile, approvalPolicy: 'never', approvalsReviewer: 'user',
           ...(input.model && input.model !== 'default' ? { model: input.model } : {}),
           developerInstructions: `${input.role === 'researcher' ? '당신은 조사 직원입니다. 다음 직원에게 넘길 짧은 조사 요약을 summary에 적으세요.' : '당신은 검토 직원입니다. 수정 결과를 읽고 통과 여부와 고쳐야 할 문제 목록을 적으세요.'} 파일을 고치거나 네트워크에 연결하지 마세요. 막힌 일을 우회하지 마세요. 한국어로 보고하세요. learned에는 다음 작업에 필요한 배운 점을 짧게 쓰고 없으면 빈 글을 쓰세요. 비밀값, 개인 키, 토큰, 비밀번호는 남기지 마세요.`,
-        });
+        };
+        let thread: ThreadResponse;
+        try { thread = await call<ThreadResponse>(input.sessionId ? 'thread/resume' : 'thread/start', params); }
+        catch (error) {
+          if (!input.sessionId || !/thread.*(not found|does not exist)|no.*thread/i.test(String(error))) throw error;
+          const { threadId: _threadId, ...fresh } = params;
+          thread = await call<ThreadResponse>('thread/start', fresh);
+        }
         if (thread.activePermissionProfile?.id !== profile || thread.activePermissionProfile.extends != null || thread.approvalPolicy !== 'never' || thread.approvalsReviewer !== 'user') throw new Error('읽기 권한과 승인 설정이 요청과 달라 일을 시작하지 않았습니다.');
         threadId = thread.thread.id;
         emit({ type: 'session', sessionId: threadId });
@@ -128,7 +135,7 @@ export function createCodexRunner({ executable, env, processes }: {
       } catch (error) { end({ type: 'failed', reason: failure(error instanceof Error ? error.message : String(error)) }); }
     };
     void run();
-    return { stop, send(messageId, text) {
+    return { stop, alive: () => !stopped && (!child || processes.alive(child)), send(messageId, text) {
       if (!stopped) { messages.push({ id: messageId, text }); steer(); }
     } };
   } };

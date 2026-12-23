@@ -8,6 +8,7 @@ export type Progress =
   | { type: 'activity'; text: string }
   | { type: 'session'; sessionId: string }
   | { type: 'read'; messageId: string }
+  | { type: 'interrupted' }
   | { type: 'done' }
   | { type: 'failed'; reason: string };
 export type Policy = { paid: string[]; services: string[]; secrets: string[] };
@@ -21,5 +22,5 @@ export type Start = {
   report?(report: Report): string;
   denied?(tool: string, input: Record<string, unknown>, reason: string): void;
 };
-export type Running = { stop(): void; send(messageId: string, text: string): void };
+export type Running = { alive?(): boolean; stop(): void; send(messageId: string, text: string): void };
 export type Runner = { start(input: Start, emit: (event: Progress) => void): Running };
