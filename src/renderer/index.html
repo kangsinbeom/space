@@ -6,12 +6,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Space</title>
   <link rel="stylesheet" href="./style.css">
-  <script src="./app.js" defer></script>
+  <script src="./app.js" type="module"></script>
 </head>
 <body>
   <aside><h1>Space</h1><button id="add">폴더로 프로젝트 추가</button><nav id="projects" aria-label="프로젝트"></nav></aside>
   <main>
-    <header><h2 id="title">프로젝트를 추가해 주세요</h2><p>팀장 · Claude</p></header>
+    <header><h2 id="title">프로젝트를 추가해 주세요</h2><p>우리 팀의 작은 사무실</p></header>
+    <section id="office-stage" aria-label="작업실, 라운지, 탕비실 픽셀 사무실">
+      <div class="office-world"><canvas aria-hidden="true"></canvas><span class="room-label work-label">작업실</span><span class="room-label lounge-label">라운지</span><span class="room-label pantry-label">탕비실</span></div>
+    </section>
+    <div id="employees" aria-label="직원 상태와 선택"></div>
+    <div class="deck"><section class="task-panel"><h3>진행 중인 일</h3><ul id="tasks"></ul></section><section class="dialogue">
+    <div class="dialogue-heading"><h3 id="employee-title">밤비 · 팀장</h3><button id="permission-notice" type="button" aria-live="polite" hidden></button></div>
     <details id="policy-panel" hidden>
       <summary>개발 작업 전 프로젝트 목록 확인</summary>
       <form id="policy-form">
@@ -33,6 +39,7 @@
       <textarea id="message" placeholder="팀장에게 말해 보세요" rows="3" disabled></textarea>
       <div class="controls"><small>Enter 보내기 · Shift+Enter 줄바꿈</small><button id="send" type="submit" disabled>보내기</button><button id="stop" type="button" hidden>중단</button></div>
     </form>
+    </section></div>
   </main>
 </body>
 </html>

@@ -28,7 +28,7 @@ function isAction(value: unknown): value is Action {
   return a.type === 'selectProject' || a.type === 'stop' || (a.type === 'say' && typeof a.text === 'string');
 }
 function openWindow() {
-  window = new BrowserWindow({ title: 'Space', width: 1050, height: 740, minWidth: 660, minHeight: 480,
+  window = new BrowserWindow({ title: 'Space', width: 1100, height: 900, minWidth: 660, minHeight: 480,
     webPreferences: { preload: fileURLToPath(new URL('./preload.cjs', import.meta.url)), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));

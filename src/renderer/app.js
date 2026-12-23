@@ -1,3 +1,5 @@
+import { createOffice } from './office.js';
+import { statuses, staff } from './office-state.js';
 const api = window.office;
 const projects = document.querySelector('#projects');
 const conversation = document.querySelector('#conversation');
@@ -6,6 +8,10 @@ const error = document.querySelector('#error');
 const send = document.querySelector('#send');
 const stop = document.querySelector('#stop');
 let state;
+let selectedEmployee = 'leader';
+const office = createOffice(document.querySelector('#office-stage'), selectEmployee);
+function selectEmployee(id) { selectedEmployee = id; if (state) render(state); }
+
 let composing = false;
 let policyProject;
 // shortcut: <사용자 미확인> 프로젝트별 보내기 전 초안은 앱을 켠 동안만 보관한다.
@@ -32,6 +38,26 @@ function render(next) {
     projects.append(button);
   }
   const project = state.projects.find(p => p.id === state.selectedProjectId);
+  const view = office.update(state, selectedEmployee);
+  const employee = view.employees.find(e => e.id === selectedEmployee);
+  document.querySelector('#employee-title').textContent = `${employee.name} · ${employee.role}`;
+  conversation.setAttribute('aria-label', `${employee.name}의 하는 일과 대화`);
+  const roster = document.querySelector('#employees');
+  for (const e of view.employees) {
+    let button = roster.querySelector(`[data-employee="${e.id}"]`);
+    if (!button) { button = element('button'); button.type = 'button'; button.dataset.employee = e.id; button.addEventListener('click', () => selectEmployee(e.id)); roster.append(button); }
+    button.textContent = `${e.name} · ${e.symbol} ${e.label}`; button.style.setProperty('--state-color', e.color); button.setAttribute('aria-pressed', String(e.id === selectedEmployee));
+  }
+  const notice = document.querySelector('#permission-notice');
+  notice.hidden = selectedEmployee === 'leader' || !view.pending.length;
+  notice.textContent = `밤비가 허락 ${view.pending.length}건을 기다립니다. 팀장에게 가기`;
+  const tasks = document.querySelector('#tasks'); tasks.replaceChildren();
+  for (const task of project?.replies.at(-1)?.tasks ?? []) {
+    const e = staff.find(e => e.id === task.employee), st = statuses[task.status];
+    tasks.append(element('li', `${e.name} · ${task.title} · ${st.symbol} ${st.label}`));
+  }
+  if (!tasks.children.length) tasks.append(element('li', '아직 맡긴 일이 없습니다. 밤비에게 말해 보세요.'));
+
   document.querySelector('#title').textContent = project?.name ?? '프로젝트를 추가해 주세요';
   const panel = document.querySelector('#policy-panel');
   panel.hidden = !project;
@@ -46,8 +72,8 @@ function render(next) {
   document.querySelector('#policy-status').textContent = project?.policy ? '저장됨' : '개발은 목록 확인 뒤 시작됩니다.';
   const atBottom = conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight < 70;
   conversation.replaceChildren();
-  if (!project?.replies.length) conversation.append(element('p', project ? '폴더의 파일에 대해 팀장에게 물어보세요.' : '왼쪽에서 폴더를 골라 프로젝트를 추가하세요.', 'empty'));
-  for (const r of project?.replies ?? []) {
+  if (!project?.replies.length) conversation.append(element('p', project ? '폴더의 파일에 대해 팀장에게 물어보세요.' : '위에서 폴더를 골라 프로젝트를 추가하세요.', 'empty'));
+  for (const r of selectedEmployee === 'leader' ? project?.replies ?? [] : []) {
     const user = element('article', '', 'user');
     user.append(element('strong', '나'), element('p', r.prompt));
     const reply = element('article', '', 'reply');
@@ -71,7 +97,7 @@ function render(next) {
     if (r.snapshots?.length) reply.append(element('p', `저장·복구 제외: .git, 비밀값 파일, node_modules, .venv${r.snapshotExcluded?.length ? '\n' + r.snapshotExcluded.join(', ') : ''}. 제외한 파일은 되돌릴 수 없습니다.`));
     conversation.append(user, reply);
   }
-  for (const request of project?.permissions ?? []) {
+  for (const request of selectedEmployee === 'leader' ? project?.permissions ?? [] : []) {
     const card = element('article', '', 'permission');
     card.append(element('strong', `${request.employee} · ${request.tool} 허락 요청`), element('p', request.reason), element('pre', request.command), element('small', `요청: ${request.requestedAt}`));
     if (typeof request.input.description === 'string') card.append(element('p', request.input.description));
@@ -84,8 +110,8 @@ function render(next) {
     } else card.append(element('p', `${{ allow: '허락함', deny: '거절함', invalid: '무효 · 실행하지 않음' }[request.answer]} · ${request.answeredAt}`));
     conversation.append(card);
   }
-  if (project?.snapshotNotice) conversation.append(element('p', project.snapshotNotice));
-  if (project?.restorePreview) {
+  if (selectedEmployee === 'leader' && project?.snapshotNotice) conversation.append(element('p', project.snapshotNotice));
+  if (selectedEmployee === 'leader' && project?.restorePreview) {
     const preview = project.restorePreview;
     const card = element('article', '', 'permission');
     card.append(element('strong', '되돌리면 바뀔 파일'));
@@ -112,11 +138,15 @@ function render(next) {
     confirm.addEventListener('click', () => { confirm.disabled = true; act({ type: 'confirmRestore', projectId: project.id, token: preview.token, overwrite: checkbox.checked }).then(ok => { if (!ok) confirm.disabled = busy || (!!conflicts.length && !checkbox.checked); }); });
     card.append(confirm); conversation.append(card);
   }
-  for (const [role, employee] of Object.entries(project?.employees ?? {})) {
-    conversation.append(element('p', `${{ leader: '팀장', researcher: '조사', developer: '개발', tester: '테스트', reviewer: '검토' }[role]} · ${{ idle: '대기', running: '작업 중', queued: '차례 기다림', waiting: '허락 기다림', done: '완료', failed: '실패' }[employee.status]}`));
+  if (selectedEmployee !== 'leader') {
+    conversation.replaceChildren(element('p', `${employee.symbol} ${employee.label} · ${employee.task}`));
+    if (employee.text) conversation.append(element('p', employee.text, 'employee-text'));
+    if (employee.report) conversation.append(element('p', `${employee.report.passed ? '통과' : '실패'} · ${employee.report.summary}\n${employee.report.problems.join('\n')}`, 'employee-text'));
+    conversation.append(element('p', '지시는 밤비 팀장에게 전해 주세요.', 'empty'));
   }
   const running = !!project?.replies.some(r => r.status === 'running');
-  message.disabled = !project || running; send.disabled = !project || running;
+  message.disabled = !project || running || selectedEmployee !== 'leader'; send.disabled = !project || running || selectedEmployee !== 'leader';
+  message.placeholder = selectedEmployee === 'leader' ? '밤비 팀장에게 말해 보세요' : '직원의 하는 일과 결과를 보고 있습니다';
   stop.hidden = !running; send.hidden = running;
   if (atBottom || previous !== state.selectedProjectId) conversation.scrollTop = conversation.scrollHeight;
 }
@@ -153,6 +183,7 @@ message.addEventListener('keydown', event => {
   }
 });
 stop.addEventListener('click', () => act({ type: 'stop', projectId: state.selectedProjectId }));
+document.querySelector('#permission-notice').addEventListener('click', () => selectEmployee('leader'));
 api.subscribe(render);
 api.getState().then(render).catch(() => { error.textContent = '저장한 대화를 불러오지 못했습니다.'; });
 
