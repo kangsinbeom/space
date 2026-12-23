@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { dirname, join, resolve, relative } from 'node:path';
 import { mkdtempSync, rmSync, lstatSync, realpathSync, readdirSync } from 'node:fs';
 import { testOutputPaths } from '../brain/snapshots.js';
+import { models } from '../models.js';
 import { defaultModels, employeeNames } from './types.js';
 import { homedir, tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
@@ -49,6 +50,7 @@ export function createClaudeRunner({ executable, env, processes }: {
   return { start(input, emit) {
     const developer = input.role === 'developer';
     const tester = input.role === 'tester';
+    const reader = input.role === 'researcher' || input.role === 'reviewer';
     const who = employeeNames[input.role ?? 'leader'];
     const testDirectory = tester ? mkdtempSync(join(tmpdir(), 'space-test-')) : undefined;
     const inspect = (name: string, args: Record<string, unknown>) => {
@@ -65,7 +67,7 @@ export function createClaudeRunner({ executable, env, processes }: {
         // 로그인 정보는 울타리 안에서 읽을 수 없으므로 허락받은 이 한 가지 꼴만 앱이 실행한다. 저장소의 훅은 부르지 않는다.
         return new Promise(resolve => execFile('git', ['-c', 'core.hooksPath=/dev/null', ...command.split(' ').slice(1)], { cwd: input.projectPath, env: { ...env, GIT_TERMINAL_PROMPT: '0' }, timeout: 120_000, signal: abortController.signal },
           (error, stdout, stderr) => resolve(reply(`${error ? '실패' : '성공'}\n${stdout}${stderr}`))));
-      })] : []), ...[tool('report', '작업의 통과 여부와 짧은 요약, 문제 목록을 보고합니다.', { passed: z.boolean(), summary: z.string(), problems: z.array(z.string()).describe('이번 작업에서 고쳐야 할 문제만. 없으면 빈 목록'), learned: z.string().describe('다음 작업에 필요한 배운 점. 비밀값을 쓰지 말고 없으면 빈 글') }, async value => reply(input.report?.(value) ?? '보고를 받을 수 없습니다.'))], ...(!developer && !tester ? [tool('question', '사용자에게 되묻고 답을 기다립니다.', { text: z.string().min(1) }, async ({ text }) => reply(input.question?.(text) ?? '질문을 받을 수 없습니다.')), tool('plan', '작업 목록을 두뇌에 넘깁니다. 도구는 검사 후 바로 돌아오며 이번 차례가 끝나면 직원들이 시작합니다.', { tasks: z.array(z.object({ employee: z.enum(['leader', 'researcher', 'developer', 'tester', 'reviewer']), title: z.string(), prompt: z.string(), modifiesCode: z.boolean() })) }, async ({ tasks }) => reply(input.plan?.(tasks) ?? '계획을 받을 수 없습니다.'))] : [])] });
+      })] : []), ...[tool('report', '작업의 통과 여부와 짧은 요약, 문제 목록을 보고합니다.', { passed: z.boolean(), summary: z.string(), problems: z.array(z.string()).describe('이번 작업에서 고쳐야 할 문제만. 없으면 빈 목록'), learned: z.string().describe('다음 작업에 필요한 배운 점. 비밀값을 쓰지 말고 없으면 빈 글') }, async value => reply(input.report?.(value) ?? '보고를 받을 수 없습니다.'))], ...(!developer && !tester && !reader ? [tool('question', '사용자에게 되묻고 답을 기다립니다.', { text: z.string().min(1) }, async ({ text }) => reply(input.question?.(text) ?? '질문을 받을 수 없습니다.')), tool('plan', '작업 목록을 두뇌에 넘깁니다. 도구는 검사 후 바로 돌아오며 이번 차례가 끝나면 직원들이 시작합니다.', { tasks: z.array(z.object({ employee: z.enum(['leader', 'researcher', 'developer', 'tester', 'reviewer']), title: z.string(), prompt: z.string(), modifiesCode: z.boolean(), difficulty: z.enum(['easy', 'normal']).describe('쉬움: 간단한 수정·단순 찾기. 보통: 원인이 어려운 시험·위험한 수정 검토·복잡한 작업') })) }, async ({ tasks }) => reply(input.plan?.(tasks) ?? '계획을 받을 수 없습니다.'))] : [])] });
     const abortController = new AbortController();
     let child: ReturnType<typeof processes.spawn> | undefined;
     let stopped = false;
@@ -101,10 +103,10 @@ export function createClaudeRunner({ executable, env, processes }: {
           }
         })(), options: {
           cwd: testDirectory ?? input.projectPath, pathToClaudeCodeExecutable: executable, env,
-          model: input.model ?? defaultModels[input.role ?? 'leader'], settingSources: [], strictMcpConfig: true, mcpServers: { office },
+          model: input.model && input.model !== models.default ? input.model : reader ? models.good : defaultModels[input.role ?? 'leader'], settingSources: [], strictMcpConfig: true, mcpServers: { office },
           tools: developer ? ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash'] : tester ? ['Read', 'Grep', 'Glob', 'Bash'] : ['Read', 'Grep', 'Glob'], permissionMode: 'default', includePartialMessages: true,
           ...(sessionId ? { resume: sessionId } : {}), abortController,
-          systemPrompt: developer ? '당신은 개발 직원입니다. 맡은 프로젝트 파일을 고치고 mcp__office__report 도구로 통과 여부, 짧은 요약, 문제 목록을 반드시 보고하세요. 명령은 한 번에 하나씩 단순하게 실행하고, 명령 설명(description)에는 왜 필요한지 쉬운 한국어로 적으세요. 원격 저장소에 올릴 때는 Bash 대신 mcp__office__push 도구를 쓰세요. 도구가 거절되면 우회하지 말고 까닭을 보고하세요.' : tester ? `당신은 테스트 직원입니다. 프로젝트는 ${input.projectPath}입니다. Bash는 프로젝트에서 실행됩니다. 프로그램을 직접 실행해 시험하고 mcp__office__report 도구로 통과 여부, 요약, 문제 목록을 반드시 보고하세요. 프로젝트에 이미 있는 시험 명령을 먼저 쓰세요. 이번 작업 때문에 생긴 문제만 problems에 적고, 전부터 있던 상관없는 실패는 summary에만 적으세요. 원본 파일은 어떤 방법으로도 고치지 마세요. 시험 결과물은 ${testOutputPaths.join(', ')} 또는 임시 폴더에만 쓰세요. 명령은 단순하게 실행하고 description에 까닭을 한국어로 적으세요. 거절된 일을 우회하지 마세요.` : '당신은 이 프로젝트의 팀장입니다. 한국어로 짧고 쉽게 답하세요. 화면이 마크다운을 그리지 못하므로 별표, 백틱, 표 없이 보통 글로 쓰세요. 지시가 모호하면 계획 없이 mcp__office__question 도구로 사용자에게 되묻고 이번 차례를 마치세요. 필요한 직원만 골라 mcp__office__plan 도구로 순서대로 작업 목록(직원, 제목, 시킬 내용, 코드 수정 여부)을 넘기세요. 직원은 researcher(조사), developer(개발), tester(테스트), reviewer(검토)를 쓸 수 있습니다. 조사와 검토는 읽기만 하며, 잇달아 배치하면 동시에 일합니다. 파일을 고치지 않고 읽어서 답할 수 있으면 직접 답하세요. 계획 도구는 바로 돌아옵니다. 계획을 받은 뒤 이번 차례를 끝내면 두뇌가 직원을 부릅니다. 실행 전에 따로 승인을 묻지 마세요. 같은 대화에 직원 결과가 오면 성공과 실패를 정확히 모아 사용자에게 보고하고 새 계획은 세우지 마세요. 접근이 막히면 막혔다고 말하세요.',
+          systemPrompt: developer ? '당신은 개발 직원입니다. 맡은 프로젝트 파일을 고치고 mcp__office__report 도구로 통과 여부, 짧은 요약, 문제 목록을 반드시 보고하세요. 명령은 한 번에 하나씩 단순하게 실행하고, 명령 설명(description)에는 왜 필요한지 쉬운 한국어로 적으세요. 원격 저장소에 올릴 때는 Bash 대신 mcp__office__push 도구를 쓰세요. 도구가 거절되면 우회하지 말고 까닭을 보고하세요.' : tester ? `당신은 테스트 직원입니다. 프로젝트는 ${input.projectPath}입니다. Bash는 프로젝트에서 실행됩니다. 프로그램을 직접 실행해 시험하고 mcp__office__report 도구로 통과 여부, 요약, 문제 목록을 반드시 보고하세요. 프로젝트에 이미 있는 시험 명령을 먼저 쓰세요. 이번 작업 때문에 생긴 문제만 problems에 적고, 전부터 있던 상관없는 실패는 summary에만 적으세요. 원본 파일은 어떤 방법으로도 고치지 마세요. 시험 결과물은 ${testOutputPaths.join(', ')} 또는 임시 폴더에만 쓰세요. 명령은 단순하게 실행하고 description에 까닭을 한국어로 적으세요. 거절된 일을 우회하지 마세요.` : reader ? `당신은 ${who} 직원입니다. Read, Grep, Glob으로 읽기만 하세요. 파일 수정과 명령 실행, 네트워크 연결은 금지됩니다. mcp__office__report로 통과 여부, 요약, 문제 목록을 반드시 보고하세요.` : '당신은 이 프로젝트의 팀장입니다. 한국어로 짧고 쉽게 답하세요. 화면이 마크다운을 그리지 못하므로 별표, 백틱, 표 없이 보통 글로 쓰세요. 지시가 모호하면 계획 없이 mcp__office__question 도구로 사용자에게 되묻고 이번 차례를 마치세요. 필요한 직원만 골라 mcp__office__plan 도구로 순서대로 작업 목록(직원, 제목, 시킬 내용, 코드 수정 여부, 난이도 difficulty)을 넘기세요. 난이도는 쉬움(easy: 간단한 수정·단순 찾기), 보통(normal: 원인이 어려운 시험·위험한 검토·복잡한 작업) 중 고르세요. 직원은 researcher(조사), developer(개발), tester(테스트), reviewer(검토)를 쓸 수 있습니다. 조사와 검토는 읽기만 하며, 잇달아 배치하면 동시에 일합니다. 파일을 고치지 않고 읽어서 답할 수 있으면 직접 답하세요. 계획 도구는 바로 돌아옵니다. 계획을 받은 뒤 이번 차례를 끝내면 두뇌가 직원을 부릅니다. 실행 전에 따로 승인을 묻지 마세요. 같은 대화에 직원 결과가 오면 성공과 실패를 정확히 모아 사용자에게 보고하고 새 계획은 세우지 마세요. 접근이 막히면 막혔다고 말하세요.',
           // 차단 규칙과 샌드박스가 첫 순간부터 걸리게 시작 인자로 넘긴다. 설정에는 경로만 있고 비밀값은 없다.
           settingsDelivery: 'argv',
           settings: {
@@ -160,7 +162,12 @@ export function createClaudeRunner({ executable, env, processes }: {
           if (message.type === 'assistant' && !streamedBlock) {
             for (const block of message.message.content) if (block.type === 'text') write(block.text);
           }
+          if (message.type === 'rate_limit_event') {
+            const info = message.rate_limit_info;
+            emit({ type: 'limits', limits: { [info.rateLimitType ?? 'claude']: { status: info.status, ...(info.utilization !== undefined ? { usedPercent: info.utilization * 100 } : {}), ...(info.resetsAt !== undefined ? { resetsAt: info.resetsAt } : {}) } } });
+          }
           if (message.type === 'result') {
+            if (message.usage) emit({ type: 'usage', tokens: { input: message.usage.input_tokens, output: message.usage.output_tokens, cacheRead: message.usage.cache_read_input_tokens, cacheCreation: message.usage.cache_creation_input_tokens } });
             finished = true; flush();
             if (message.subtype === 'success' && !message.is_error) {
               // 끝나는 순간 들어온 지시는 다음 차례로 이어진다. 이어지지 않으면 잠시 뒤 끝낸다.

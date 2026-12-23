@@ -89,3 +89,10 @@ dialog::backdrop { background: #0008; }
 aside { padding-block: 4px; } .elevator { padding: 3px 8px; } #projects button { line-height: 1.35; padding-block: 3px; font-size: 12px; }
 #projects { display: flex; flex-wrap: nowrap; min-width: 0; gap: 6px; overflow-x: auto; overflow-y: hidden; }
 @media (max-height: 700px) { #office-stage { min-height: 198px; } #projects button { padding-block: 1px; } }
+
+#usage { font-size: 12px; overflow-wrap: anywhere; }
+#employee-settings select { color: #28231e; background: #fffaf0; }
+dialog { padding: 18px 20px; line-height: 1.6; } dialog h3 { margin: 0 0 10px; font-size: 16px; } dialog h4 { margin: 14px 0 4px; }
+dialog form { padding: 0; } dialog select, dialog input, dialog textarea { border: 1px solid var(--line); border-radius: 5px; background: #fff; padding: 5px 8px; }
+#model-form label { display: flex; align-items: center; gap: 10px; margin: 8px 0 4px; } #model-form p { margin: 0 0 8px; color: var(--muted); font-size: 12px; }
+#model-form button, #memo-form button, dialog > button { margin: 6px 6px 0 0; }

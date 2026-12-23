@@ -1,9 +1,14 @@
 export type Role = 'leader' | 'researcher' | 'developer' | 'tester' | 'reviewer';
 export const employeeNames: Record<Role, string> = { leader: '팀장', researcher: '조사', developer: '개발', tester: '테스트', reviewer: '검토' };
-export const defaultModels: Record<Role, string> = { leader: 'claude-opus-5-6', developer: 'claude-opus-5-6', tester: 'claude-haiku-5-5', researcher: 'default', reviewer: 'default' };
-export type PlannedTask = { employee: Role; title: string; prompt: string; modifiesCode: boolean };
+export { defaultModels } from '../models.js';
+export type Tokens = { input: number; output: number; cacheRead: number; cacheCreation: number };
+export type Limit = { status?: string; usedPercent?: number; resetsAt?: number; windowMinutes?: number };
+export type Limits = Record<string, Limit>;
+export type PlannedTask = { employee: Role; title: string; prompt: string; modifiesCode: boolean; difficulty?: 'easy' | 'normal' };
 export type Report = { passed: boolean; summary: string; problems: string[]; learned?: string };
 export type Progress =
+  | { type: 'usage'; tokens: Tokens }
+  | { type: 'limits'; limits: Limits }
   | { type: 'text'; text: string }
   | { type: 'activity'; text: string }
   | { type: 'session'; sessionId: string }
@@ -14,7 +19,7 @@ export type Progress =
 export type Policy = { paid: string[]; services: string[]; secrets: string[] };
 export type ToolResult = { allowed: boolean; reason: string; mode?: 'allow' | 'ask' | 'deny' };
 export type Start = {
-  projectPath: string; prompt: string; sessionId?: string; role?: Role; model?: string; policy?: Policy;
+  projectPath: string; prompt: string; sessionId?: string; role?: Role; engine?: import('../models.js').Engine; model?: string; policy?: Policy;
   inspect?(tool: string, input: Record<string, unknown>): { decision: ToolResult; updatedInput?: Record<string, unknown> };
   authorize?(tool: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult>;
   question?(text: string): string;

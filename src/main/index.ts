@@ -23,6 +23,7 @@ function isAction(value: unknown): value is Action {
   if (a.type === 'addProject') return typeof a.path === 'string';
   if (a.type === 'setEmployeeLimit') return typeof a.limit === 'number';
   if (typeof a.projectId !== 'string') return false;
+  if (a.type === 'setEmployee') return ['leader', 'researcher', 'developer', 'tester', 'reviewer'].includes(String(a.employee)) && ['claude', 'codex'].includes(String(a.engine)) && (a.model === undefined || ['good', 'light'].includes(String(a.model)));
   if (a.type === 'renameEmployee') return ['leader', 'researcher', 'developer', 'tester', 'reviewer'].includes(String(a.employee)) && typeof a.name === 'string';
   if (a.type === 'removeProject') return true;
   if (a.type === 'saveMemo') return ['leader', 'researcher', 'developer', 'tester', 'reviewer'].includes(String(a.employee)) && typeof a.text === 'string';

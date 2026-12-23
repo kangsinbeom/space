@@ -72,6 +72,7 @@ export function officeState(state, now = new Date()) {
 }
 
 export function floorStatus(project) {
+  if (project.replies.some(r => r.recovery) || project.queueNotice || project.replies.some(r => r.question && !project.replies.some(answer => answer.answerTo === r.id))) return { label: '답 기다림', symbol: '?', color: '#805300' };
   if (project.permissions?.some(p => p.answer === 'pending')) return { label: '허락 기다림', symbol: '!', color: '#805300' };
   if (project.replies.some(r => r.status === 'running') || project.instructionQueue?.length) return { label: '일하는 중', symbol: '●', color: '#175f91' };
   const latest = project.replies.at(-1);

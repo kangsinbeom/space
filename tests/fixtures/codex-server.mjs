@@ -19,6 +19,14 @@ createInterface({ input: process.stdin }).on('line', line => {
     send({ id: m.id, result: { turn: { id: 'fake-turn' } } });
     send({ method: 'item/started', params: { item: { type: 'commandExecution', command: 'cat source.txt', status: 'inProgress' } } });
     send({ method: 'item/agentMessage/delta', params: { delta: '조사 중' } });
+    if (mode === 'usage') {
+      const usage = (inputTokens, cachedInputTokens, outputTokens, cacheWriteInputTokens = 0) => ({ inputTokens, cachedInputTokens, outputTokens, cacheWriteInputTokens });
+      const event = (total, last) => send({ method: 'thread/tokenUsage/updated', params: { threadId: 'fake-thread', turnId: 'fake-turn', tokenUsage: { total, last } } });
+      event(usage(110, 20, 30, 5), usage(10, 2, 3, 1));
+      event(usage(125, 23, 35, 7), usage(15, 3, 5, 2));
+      event(usage(125, 23, 35, 7), usage(15, 3, 5, 2));
+      send({ method: 'account/rateLimits/updated', params: { rateLimits: { primary: { usedPercent: 42, windowDurationMins: 300, resetsAt: 12345 }, secondary: null } } });
+    }
     if (mode === 'disconnect') { process.exit(0); }
     if (['hang', 'steer', 'steer-failed'].includes(mode)) return;
     if (mode === 'requests') {

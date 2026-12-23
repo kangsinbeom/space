@@ -201,6 +201,28 @@ await shot('16-멈춘일-이어하기.png');
 await win.webContents.executeJavaScript('[...document.querySelectorAll("#conversation button")].find(b=>b.textContent==="이어서 하기").click()');await action('answerRecovery');assert.equal(actions.at(-1).resume,true);assert.equal(actions.at(-1).replyId,'interrupted');
 await win.webContents.executeJavaScript('[...document.querySelectorAll("#conversation button")].find(b=>b.textContent==="하지 않기").click()');await pause(50);await action('answerRecovery');assert.equal(actions.at(-1).resume,false);
 
+const usageProject=project();usageProject.usage={developer:{input:100,output:20,cacheRead:30,cacheCreation:5}};usageProject.limits={claude:{five_hour:{status:'allowed_warning',usedPercent:80}}};
+await set(usageProject,12);
+await win.webContents.executeJavaScript('document.querySelector("#usage").parentElement.open=true;document.querySelector("#employees [data-employee=developer]").click();document.querySelector("#model-open").click()');
+await check('개발·테스트 Codex는 고를 수 없고 삭제·시험 실행 제한 까닭과 모델 선택을 보인다',()=>document.querySelector('#employee-engine [value="codex"]').disabled&&document.querySelector('#engine-reason').innerText.includes('삭제')&&document.querySelector('#engine-reason').innerText.includes('시험 실행')&&document.querySelector('#employee-model').options.length===3);
+await shot('17-모델과도구-개발차단.png');
+await win.webContents.executeJavaScript('document.querySelector("#model-close").click();document.querySelector("#employees [data-employee=tester]").click();document.querySelector("#model-open").click()');
+await check('테스트의 Codex도 차단하고 이유를 보인다',()=>document.querySelector('#employee-engine [value="codex"]').disabled&&document.querySelector('#engine-reason').innerText.includes('시험 실행'));
+await win.webContents.executeJavaScript('document.querySelector("#model-close").click();document.querySelector("#employees [data-employee=leader]").click();document.querySelector("#model-open").click()');
+await check('팀장은 Claude 고정이다',()=>document.querySelector('#employee-engine [value="codex"]').disabled&&document.querySelector('#engine-reason').innerText.includes('팀장은 Claude만'));
+
+await win.webContents.executeJavaScript('document.querySelector("#model-close").click();document.querySelector("#employees [data-employee=researcher]").click();document.querySelector("#model-open").click()');
+await check('조사·검토는 Claude와 Codex를 고르고 Codex는 사용자 기본 모델이다',()=>!document.querySelector('#employee-engine [value="codex"]').disabled&&document.querySelector('#employee-model').disabled&&document.querySelector('#model-description').innerText.includes('사용자의 기본 모델'));
+await win.webContents.executeJavaScript('document.querySelector("#employee-engine").value="claude";document.querySelector("#employee-engine").dispatchEvent(new Event("change"));document.querySelector("#employee-model").value="light";document.querySelector("#model-form").requestSubmit()');await action('setEmployee');
+assert.equal(actions.at(-1).engine,'claude');assert.equal(actions.at(-1).model,'light');assert.equal(actions.at(-1).employee,'researcher');
+await check('팀·직원 토큰 합계와 받은 한도, 알 수 없음이 보이고 금액은 없다',()=>{const text=document.querySelector('#usage').innerText;return text.includes('팀 합계: 읽음 135 · 씀 20 토큰')&&text.includes('토리: 읽음 135')&&text.includes('밤비: 아직 쓰지 않음')&&text.includes('5시간 한도')&&text.includes('한도 가까움')&&text.includes('Codex 한도: 알 수 없음')&&!text.includes('$')});
+await shot('18-사용량과한도.png');
+for(const waiting of [{replies:[{id:'resume',prompt:'멈춤',status:'stopped',recovery:true}]},{replies:[{id:'ask',prompt:'질문',status:'done',question:'어느 쪽?'}]},{replies:[],queueNotice:'한도 답을 기다립니다'}]){
+  await set({...project(),...waiting},12);
+  await check('이어하기·되묻기·한도 질문은 엘리베이터에서 ? 답 기다림과 색으로 보인다',()=>{const b=document.querySelector('#projects button');return b.innerText.includes('? 답 기다림')&&!!b.style.getPropertyValue('--floor-color')});
+}
+await shot('19-엘리베이터-답기다림.png');
+
 win.setSize(1100,900);await win.loadFile(${JSON.stringify(resolve('.scratch/issue-19/시안.html'))});await pause(250);await shot('0-선택시안.png');
 console.log('직원 대화·기록 지우기를 포함한 화면 캡처와 시안 저장 완료');
 app.exit(0);

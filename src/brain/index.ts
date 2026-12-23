@@ -5,7 +5,10 @@ import { createSnapshots } from './snapshots.js';
 import type { Preview, SavedSnapshot } from './snapshots.js';
 import { atomicWrite } from '../storage.js';
 import { inspectTool } from '../runner/guard.js';
-import { defaultModels, employeeNames } from '../runner/types.js';
+import { selection, codexBlocked } from '../models.js';
+import type { EmployeeSettings, Engine, ModelChoice } from '../models.js';
+import type { Tokens, Limits } from '../runner/types.js';
+import { employeeNames } from '../runner/types.js';
 import { createMemos } from './memos.js';
 import { createFlow, idleEmployees } from './flow.js';
 import type { Task, Employees } from './flow.js';
@@ -21,10 +24,11 @@ export type Reply = {
 };
 export type Permission = { id: string; replyId: string; employee: string; tool: string; input: Record<string, unknown>; command: string; reason: string; requestedAt: string; answeredAt?: string; answer: 'pending' | 'allow' | 'deny' | 'invalid' };
 const initialNames: Record<Role, string> = { leader: '밤비', researcher: '부엉', developer: '토리', tester: '깡총', reviewer: '나비' };
-export type Project = { employeeNames?: Record<Role, string>; id: string; name: string; path: string; sessionId?: string; replies: Reply[]; policy?: Policy; restorePreview?: Preview; snapshotNotice?: string; permissions?: Permission[]; employees?: Employees; instructionQueue?: string[]; queueNotice?: string; memos?: Partial<Record<Role, string>> };
+export type Project = { employeeSettings?: EmployeeSettings; usage?: Partial<Record<Role, Tokens>>; limits?: Partial<Record<Engine, Limits>>; employeeNames?: Record<Role, string>; id: string; name: string; path: string; sessionId?: string; replies: Reply[]; policy?: Policy; restorePreview?: Preview; snapshotNotice?: string; permissions?: Permission[]; employees?: Employees; instructionQueue?: string[]; queueNotice?: string; memos?: Partial<Record<Role, string>> };
 export type OfficeNotification = { id: string; projectId: string; replyId: string; kind: 'permission' | 'review' | 'blocked' | 'done'; title: string; body: string };
 export type State = { projects: Project[]; selectedProjectId?: string; employeeLimit: number; notificationGuideSeen?: boolean; notifications?: OfficeNotification[]; background?: { working: number; waiting: number; unfinished: boolean }; notificationTarget?: { id: string; projectId: string; replyId: string } };
 export type Action =
+  | { type: 'setEmployee'; projectId: string; employee: Role; engine: Engine; model?: ModelChoice }
   | { type: 'checkRuns' }
   | { type: 'answerRecovery'; projectId: string; replyId: string; resume: boolean }
   | { type: 'acknowledgeNotifications' }
@@ -182,8 +186,16 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
         permissionSeats.set(key, seat);
         try {
           if (session && !claim(session)) { stop(); emit({ type: 'failed', reason: '이 대화는 이미 다른 곳에서 열려 있습니다.' }); return; }
-          const started = runner.start(input, event => {
+          const chosen = selection(p.employeeSettings, role);
+          const engine = input.engine ?? chosen.engine;
+          if (engine === 'codex' && !['researcher', 'reviewer'].includes(role)) throw new Error(role === 'leader' ? '팀장은 Claude만 씁니다.' : codexBlocked);
+          const started = runner.start({ ...input, engine }, event => {
             if (closed) return;
+            if (event.type === 'usage') {
+              const usage = (p.usage ??= {})[role] ??= { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 };
+              for (const key of ['input', 'output', 'cacheRead', 'cacheCreation'] as const) if (Number.isFinite(event.tokens[key]) && event.tokens[key] >= 0) usage[key] += event.tokens[key];
+            }
+            if (event.type === 'limits') (p.limits ??= {})[engine] = { ...p.limits[engine], ...structuredClone(event.limits) };
             if (event.type === 'session' && !claim(event.sessionId)) { stop(); emit({ type: 'failed', reason: '이 대화는 이미 다른 곳에서 열려 있습니다.' }); return; }
             if (event.type === 'done' || event.type === 'failed' || event.type === 'interrupted') stop();
             emit(event);
@@ -332,6 +344,13 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
       else { r.reason = '사용자가 이어 하지 않아 중단되었습니다.'; delete r.remainingTasks; drain(p); publish(); }
       return { ok: true };
     }
+    if (action.type === 'setEmployee') {
+      if (!Object.hasOwn(employeeNames, action.employee) || !['claude', 'codex'].includes(action.engine) || (action.model !== undefined && !['good', 'light'].includes(action.model))) return { ok: false, reason: '직원, 실행 도구와 모델을 확인해 주세요.' };
+      if (action.engine === 'codex' && !['researcher', 'reviewer'].includes(action.employee)) return { ok: false, reason: action.employee === 'leader' ? '팀장은 Claude만 씁니다.' : codexBlocked };
+      if (flows.has(p.id)) return { ok: false, reason: '일을 마친 뒤 기본값을 바꿔 주세요.' };
+      (p.employeeSettings ??= {})[action.employee] = { engine: action.engine, ...(action.engine === 'claude' && action.model ? { model: action.model } : {}) };
+      publish(); return { ok: true };
+    }
     if (action.type === 'renameEmployee') {
       const name = action.name.trim();
       if (!Object.hasOwn(employeeNames, action.employee) || !name || [...name].length > 12) return { ok: false, reason: '직원 이름은 1~12자로 적어 주세요.' };
@@ -416,8 +435,8 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
     const r: Reply = { id: randomUUID(), prompt: action.text.trim(), text: '', activity: '답변 준비 중', status: 'queued', createdAt: now() };
     if (action.type === 'tellEmployee') {
       r.direct = action.employee;
-      r.tasks = [{ id: randomUUID(), employee: action.employee, title: r.prompt, prompt: r.prompt, modifiesCode: action.employee === 'developer', model: defaultModels[action.employee], status: 'queued', text: '', direct: true }];
-      if (action.employee === 'developer') r.tasks.push({ id: randomUUID(), employee: 'tester', title: '수정 결과 시험', prompt: '수정 결과를 프로그램으로 직접 실행해 시험하세요.', modifiesCode: false, model: defaultModels.tester, status: 'queued', text: '' });
+      r.tasks = [{ id: randomUUID(), employee: action.employee, title: r.prompt, prompt: r.prompt, modifiesCode: action.employee === 'developer', ...selection(p.employeeSettings, action.employee), status: 'queued', text: '', direct: true }];
+      if (action.employee === 'developer') r.tasks.push({ id: randomUUID(), employee: 'tester', title: '수정 결과 시험', prompt: '수정 결과를 프로그램으로 직접 실행해 시험하세요.', modifiesCode: false, ...selection(p.employeeSettings, 'tester'), status: 'queued', text: '' });
     }
     if (action.type === 'say' && p.queueNotice) r.answerTo = p.replies.findLast(reply => reply.status === 'done' && reply.question)?.id;
     p.replies.push(r);

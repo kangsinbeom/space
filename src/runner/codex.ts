@@ -37,6 +37,7 @@ export function createCodexRunner({ executable, env, processes }: {
 }): Runner {
   return { start(input, emit) {
     let stopped = false, id = 0, finalText = '';
+    const tokenTotals = new Map<string, { input: number; output: number; cacheRead: number; cacheCreation: number }>();
     let threadId: string | undefined, turnId: string | undefined;
     let child: ReturnType<typeof processes.spawn> | undefined;
     const pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
@@ -86,6 +87,18 @@ export function createCodexRunner({ executable, env, processes }: {
             } else if (m.id !== undefined) {
               const waiter = pending.get(m.id); pending.delete(m.id);
               if (m.error) waiter?.reject(new Error(m.error.message)); else waiter?.resolve(m.result);
+            } else if (m.method === 'account/rateLimits/updated') {
+              const limits = m.params.rateLimits;
+              emit({ type: 'limits', limits: Object.fromEntries(['primary', 'secondary'].filter(key => limits[key]).map(key => [limits.limitId ? `${limits.limitId} ${key}` : key, { usedPercent: limits[key].usedPercent, ...(limits[key].resetsAt != null ? { resetsAt: limits[key].resetsAt } : {}), ...(limits[key].windowDurationMins != null ? { windowMinutes: limits[key].windowDurationMins } : {}) }])) });
+            } else if (m.method === 'thread/tokenUsage/updated') {
+              const { total, last } = m.params.tokenUsage;
+              const key = m.params.turnId;
+              const tokens = (value: typeof total) => ({ input: value.inputTokens - value.cachedInputTokens - (value.cacheWriteInputTokens ?? 0), output: value.outputTokens, cacheRead: value.cachedInputTokens, cacheCreation: value.cacheWriteInputTokens ?? 0 });
+              const current = tokens(total), recent = tokens(last);
+              // 이어 온 대화의 지난 사용량은 빼고, 누적 값의 증가분만 더한다.
+              const previous = tokenTotals.get(key) ?? { input: current.input - recent.input, output: current.output - recent.output, cacheRead: current.cacheRead - recent.cacheRead, cacheCreation: current.cacheCreation - recent.cacheCreation };
+              emit({ type: 'usage', tokens: { input: Math.max(0, current.input - previous.input), output: Math.max(0, current.output - previous.output), cacheRead: Math.max(0, current.cacheRead - previous.cacheRead), cacheCreation: Math.max(0, current.cacheCreation - previous.cacheCreation) } });
+              tokenTotals.set(key, current);
             } else if (m.method === 'turn/started') {
               turnId = m.params.turn.id; steer();
             } else if (m.method === 'item/started' || m.method === 'item/completed') {

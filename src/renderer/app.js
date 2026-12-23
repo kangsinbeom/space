@@ -1,5 +1,6 @@
 import { createOffice } from './office.js';
 import { statuses, staff, floorStatus } from './office-state.js';
+import { models, defaultEngine, codexBlocked } from '../../dist/models.js';
 const api = window.office;
 const projects = document.querySelector('#projects');
 const conversation = document.querySelector('#conversation');
@@ -72,6 +73,7 @@ function render(next) {
     projects.append(button);
   }
   const project = state.projects.find(p => p.id === state.selectedProjectId);
+  renderUsage(project);
   const view = office.update(state, selectedEmployee);
   const employee = view.employees.find(e => e.id === selectedEmployee);
   document.querySelector('#employee-title').textContent = `${employee.name} · ${employee.role}`;
@@ -88,7 +90,7 @@ function render(next) {
   const tasks = document.querySelector('#tasks'); tasks.replaceChildren();
   for (const task of (project?.replies.find(r => r.status === 'running') ?? project?.replies.findLast(r => r.tasks))?.tasks ?? []) {
     const e = staff.find(e => e.id === task.employee), st = statuses[task.status];
-    tasks.append(element('li', `${staffName(e.id, project)} · ${task.title} · ${st.symbol} ${st.label}`));
+    tasks.append(element('li', `${staffName(e.id, project)} · ${task.title} · ${task.model} · ${st.symbol} ${st.label}`));
   }
   if (!tasks.children.length) tasks.append(element('li', `아직 맡긴 일이 없습니다. ${staffName('leader', project)}에게 말해 보세요.`));
 
@@ -129,7 +131,7 @@ function render(next) {
     for (const [index, task] of (r.tasks ?? []).entries()) {
       const names = { leader: '팀장', researcher: '조사', developer: '개발', tester: '테스트', reviewer: '검토' };
       const statuses = { idle: '대기', running: '작업 중', queued: '차례 기다림', waiting: '허락 기다림', done: '완료', failed: '실패', stopped: '중단됨' };
-      reply.append(element('p', `${index + 1}. ${task.title} · ${names[task.employee]} · ${task.model} · ${statuses[task.status]}`));
+      reply.append(element('p', `${index + 1}. ${task.title} · ${names[task.employee]} · ${task.difficulty === 'easy' ? '쉬움' : task.difficulty === 'normal' ? '보통' : '기본'} · ${task.model} · ${statuses[task.status]}`));
       if (task.report) reply.append(element('p', `${task.report.passed ? '통과' : '실패'} · ${task.report.summary}${task.report.problems.length ? '\n' + task.report.problems.join('\n') : ''}`));
     }
     if (r.pausedFiles?.length) reply.append(element('p', `멈춘 지시가 바꾼 파일: ${r.pausedFiles.join(', ')}`));
@@ -215,6 +217,7 @@ function render(next) {
   send.hidden = false; send.textContent = selectedEmployee === 'leader' && running ? '줄 세우기' : '보내기';
   document.querySelector('#first').hidden = selectedEmployee !== 'leader' || !running;
   document.querySelector('#interrupt').hidden = selectedEmployee === 'leader' || !employeeRunning;
+  document.querySelector('#model-open').disabled = !project;
   document.querySelector('#rename-open').disabled = !project;
   document.querySelector('#remove-project').disabled = !project || running || !!project?.instructionQueue?.length;
   document.querySelector('#memo-open').disabled = !project;
@@ -383,3 +386,46 @@ document.querySelector('#remove-cancel').addEventListener('click', () => documen
 document.querySelector('#remove-confirmed').addEventListener('click', async () => {
   if (await act({ type: 'removeProject', projectId: removeProject })) document.querySelector('#remove-confirm').close();
 });
+
+let modelProject, modelEmployee;
+function modelFields() {
+  const engine = document.querySelector('#employee-engine');
+  const blocked = !['researcher', 'reviewer'].includes(modelEmployee);
+  engine.querySelector('[value="codex"]').disabled = blocked;
+  document.querySelector('#engine-reason').textContent = modelEmployee === 'leader' ? '팀장은 Claude만 씁니다.' : blocked ? codexBlocked : '조사와 검토는 어느 도구로도 읽기만 합니다.';
+  document.querySelector('#employee-model').disabled = engine.value === 'codex';
+  document.querySelector('#model-description').textContent = engine.value === 'codex' ? 'Codex는 사용자의 기본 모델을 씁니다.' : `좋은 모델: ${models.good} · 가벼운 모델: ${models.light}. 기본값을 고르면 팀장 판단보다 먼저 씁니다.`;
+}
+document.querySelector('#model-open').addEventListener('click', () => {
+  modelProject = state.selectedProjectId; modelEmployee = selectedEmployee;
+  const project = state.projects.find(p => p.id === modelProject), setting = project.employeeSettings?.[modelEmployee];
+  document.querySelector('#model-title').textContent = `${staffName(modelEmployee, project)} · 모델과 실행 도구`;
+  document.querySelector('#employee-engine').value = setting?.engine ?? defaultEngine(modelEmployee);
+  document.querySelector('#employee-model').value = setting?.model ?? '';
+  modelFields(); document.querySelector('#employee-settings').showModal();
+});
+document.querySelector('#employee-engine').addEventListener('change', modelFields);
+document.querySelector('#model-close').addEventListener('click', () => document.querySelector('#employee-settings').close());
+document.querySelector('#model-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const engine = document.querySelector('#employee-engine').value, model = document.querySelector('#employee-model').value;
+  if (await act({ type: 'setEmployee', projectId: modelProject, employee: modelEmployee, engine, ...(engine === 'claude' && model ? { model } : {}) })) document.querySelector('#employee-settings').close();
+});
+function renderUsage(project) {
+  const container = document.querySelector('#usage'); container.replaceChildren();
+  const totals = { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 };
+  const count = value => value >= 1e6 ? `${(value / 1e6).toFixed(1)}M` : value >= 1000 ? `${(value / 1000).toFixed(1)}K` : String(value);
+  const format = tokens => tokens.input + tokens.output + tokens.cacheRead + tokens.cacheCreation ? `읽음 ${count(tokens.input + tokens.cacheRead + tokens.cacheCreation)} · 씀 ${count(tokens.output)} 토큰` : '아직 쓰지 않음';
+  for (const employee of staff) {
+    const tokens = project?.usage?.[employee.id] ?? { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 };
+    for (const key of Object.keys(totals)) totals[key] += tokens[key];
+    container.append(element('p', `${staffName(employee.id, project)}: ${format(tokens)}`));
+  }
+  container.prepend(element('p', `팀 합계: ${format(totals)}`));
+  const limitNames = { five_hour: '5시간 한도', seven_day: '주간 한도', seven_day_opus: '주간 한도(좋은 모델)', primary: '짧은 한도', secondary: '긴 한도' };
+  const statusNames = { allowed: '사용 가능', allowed_warning: '한도 가까움', rejected: '한도 도달' };
+  for (const engine of ['claude', 'codex']) {
+    const limits = Object.entries(project?.limits?.[engine] ?? {});
+    container.append(element('p', `${engine === 'claude' ? 'Claude' : 'Codex'} 한도: ${limits.length ? limits.map(([key, value]) => `${limitNames[key] ?? key} ${statusNames[value.status] ?? value.status ?? ''}${value.usedPercent !== undefined ? ` 사용 ${value.usedPercent}%` : ''}${value.windowMinutes !== undefined ? ` (${value.windowMinutes >= 1440 ? `${Math.round(value.windowMinutes / 1440)}일` : `${Math.round(value.windowMinutes / 60)}시간`} 기준)` : ''}${value.resetsAt !== undefined ? ` · 갱신 ${new Date(value.resetsAt * 1000).toLocaleString('ko-KR')}` : ''}`).join(' · ') : '알 수 없음'}`));
+  }
+}

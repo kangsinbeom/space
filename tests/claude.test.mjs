@@ -68,3 +68,34 @@ test('저장한 Claude 대화가 없어졌으면 하던 내용 요약을 유지�
   `], { encoding: 'utf8', timeout: 10000 });
   assert.equal(result.status, 0, result.stderr + result.stdout);
 });
+
+
+test('Claude 조사·검토는 읽기와 보고만, 토큰과 SDK 한도 알림 전달, 금액 제외', () => {
+  const result = spawnSync(process.execPath, ['--experimental-test-module-mocks', '--input-type=module', '-e', `
+    import { mock } from 'node:test';
+    import assert from 'node:assert/strict';
+    const options = [], events = [], offices = [];
+    mock.module('@anthropic-ai/claude-agent-sdk', { namedExports: {
+      tool: name => ({ name }), createSdkMcpServer: value => { offices.push(value); return {}; },
+      query: value => (async function* () {
+        options.push(value.options);
+        yield { type:'rate_limit_event', rate_limit_info:{status:'allowed_warning',rateLimitType:'five_hour',utilization:0.81,resetsAt:456} };
+        yield { type:'result', subtype:'success',is_error:false,total_cost_usd:12,usage:{input_tokens:11,output_tokens:4,cache_read_input_tokens:3,cache_creation_input_tokens:2} };
+      })(),
+    }});
+    const { createClaudeRunner } = await import('./dist/runner/claude.js');
+    const runner = createClaudeRunner({executable:'fake',env:{},processes:{stop(){}}});
+    for (const role of ['researcher','reviewer']) {
+      const count = events.filter(e=>e.type==='done').length;
+      const handle=runner.start({projectPath:process.cwd(),role,prompt:'읽기'},e=>events.push(e));
+      while(events.filter(e=>e.type==='done').length===count) await new Promise(r=>setImmediate(r));
+      handle.stop();
+    }
+    for (const o of options) { assert.deepEqual(o.tools,['Read','Grep','Glob']);assert.deepEqual(o.settings.sandbox.filesystem.allowWrite,[]);assert.match(o.systemPrompt,/읽기만/); }
+    for (const office of offices) assert.deepEqual(office.tools.map(t=>t.name),['report']);
+    assert.deepEqual(events.filter(e=>e.type==='usage')[0],{type:'usage',tokens:{input:11,output:4,cacheRead:3,cacheCreation:2}});
+    assert.deepEqual(events.filter(e=>e.type==='limits')[0].limits.five_hour,{status:'allowed_warning',usedPercent:81,resetsAt:456});
+    assert.equal(JSON.stringify(events).includes('cost'),false);
+  `], { encoding: 'utf8', timeout: 10000 });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+});

@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto';
 import type { Project, Reply } from './index.js';
 import { changedSources, sourceState } from './snapshots.js';
 import type { createSnapshots, SavedSnapshot } from './snapshots.js';
-import { defaultModels, employeeNames } from '../runner/types.js';
+import { models, selection } from '../models.js';
+import { employeeNames } from '../runner/types.js';
 import type { PlannedTask, Report, Role, Runner, Running, Start } from '../runner/types.js';
 
 const repairLimit = 2;
 export type EmployeeStatus = 'idle' | 'running' | 'queued' | 'waiting' | 'done' | 'failed' | 'stopped';
-export type Task = PlannedTask & { id: string; model: string; status: EmployeeStatus; text: string; report?: Report; sessionId?: string; messages?: DirectMessage[]; direct?: boolean };
+export type Task = PlannedTask & { id: string; model: string; engine?: import('../models.js').Engine; status: EmployeeStatus; text: string; report?: Report; sessionId?: string; messages?: DirectMessage[]; direct?: boolean };
 export type DirectMessage = { id: string; text: string; status: 'delivered' | 'read' };
 export type Employees = Record<Role, { status: EmployeeStatus }>;
 export const idleEmployees = (): Employees => Object.fromEntries(Object.keys(employeeNames).map(role => [role, { status: 'idle' }])) as Employees;
@@ -26,7 +27,7 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
   p.employees = idleEmployees();
   const employees = p.employees;
   const active = () => !cancelled && r.status === 'running';
-  const task = (value: PlannedTask): Task => ({ ...value, id: randomUUID(), model: defaultModels[value.employee], status: 'queued', text: '' });
+  const task = (value: PlannedTask): Task => ({ ...value, id: randomUUID(), ...selection(p.employeeSettings, value.employee, value.difficulty), status: 'queued', text: '' });
   const continuation = (prompt: string, text: string) => `${prompt}\n\n멈추기 전 기록 (참고용):\n${JSON.stringify(text)}\n이미 끝낸 일은 반복하지 말고 남은 일만 하세요.`;
   function interrupted() {
     r.recovery = true; r.reason = '일이 멈췄습니다. 이어서 할까요?';
@@ -41,7 +42,7 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
     if (!p.policy) return '프로젝트의 세 목록을 먼저 확인해 주세요.';
     if (!Array.isArray(values) || !values.length) return '작업을 하나 이상 적어 주세요.';
     for (const value of values) {
-      if (!value || !Object.hasOwn(employeeNames, value.employee) || typeof value.title !== 'string' || !value.title.trim() || typeof value.prompt !== 'string' || !value.prompt.trim() || typeof value.modifiesCode !== 'boolean') return '직원, 제목, 시킬 내용, 코드 수정 여부를 확인해 주세요.';
+      if (!value || !Object.hasOwn(employeeNames, value.employee) || typeof value.title !== 'string' || !value.title.trim() || typeof value.prompt !== 'string' || !value.prompt.trim() || typeof value.modifiesCode !== 'boolean' || (value.difficulty !== undefined && !['easy', 'normal'].includes(value.difficulty))) return '직원, 제목, 시킬 내용, 코드 수정 여부를 확인해 주세요.';
       if (value.employee === 'leader') return '팀장은 작업을 맡는 대신 계획과 최종 보고를 담당합니다.';
       if (value.employee !== 'developer' && value.modifiesCode) return '파일 수정은 개발 직원만 맡을 수 있습니다.';
     }
@@ -99,7 +100,7 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
         const permissions = access(t.employee, () => !ended && active() && turn === generation);
         report = undefined; ranProgram = false;
         try {
-          const started = runner.start({ projectPath: p.path, sessionId: t.sessionId, prompt: withMemo(t.employee, `${prompt}\n\n앞선 작업 결과:\n${JSON.stringify((r.tasks ?? []).filter(other => other.report).map(other => ({ title: other.title, report: other.report })))}`), role: t.employee, model: t.model, policy: structuredClone(p.policy!), ...permissions,
+          const started = runner.start({ projectPath: p.path, sessionId: t.sessionId, prompt: withMemo(t.employee, `${prompt}\n\n앞선 작업 결과:\n${JSON.stringify((r.tasks ?? []).filter(other => other.report).map(other => ({ title: other.title, report: other.report })))}`), role: t.employee, engine: t.engine, model: t.model, policy: structuredClone(p.policy!), ...permissions,
             inspect(tool, args) {
               const result = permissions.inspect!(tool, args);
               if (tool === 'Bash' && result.decision.allowed) ranProgram = true;
@@ -191,13 +192,20 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
         const failures = batch.map((t, i) => ({ t, result: results[i] })).filter(({ result }) => !result.passed);
         if (!failures.length) continue;
         const developer = r.tasks!.slice(0, index + 1 - batch.length).findLast(t => t.employee === 'developer' && t.modifiesCode);
-        if (failures.every(({ t }) => ['tester', 'reviewer'].includes(t.employee)) && developer && repairs < repairLimit) {
+        if (failures.every(({ t }) => ['developer', 'researcher'].includes(t.employee) && t.model === models.light) && repairs < repairLimit) {
+          repairs++; r.repairs = repairs;
+          const retries = failures.map(({ t, result }) => ({ ...task({ employee: t.employee, title: `다시 하기 ${repairs}`, prompt: `${t.prompt}\n\n앞선 실패를 고치세요: ${result.summary}\n${result.problems.join('\n')}`, modifiesCode: t.modifiesCode, difficulty: 'normal' }), ...selection(p.employeeSettings, t.employee, 'normal', true) }));
+          r.tasks!.splice(index + 1, 0, ...retries);
+          for (const retry of retries) employees[retry.employee].status = 'queued';
+          publish();
+        } else if (failures.every(({ t }) => ['tester', 'reviewer'].includes(t.employee)) && developer && repairs < repairLimit) {
           repairs++; r.repairs = repairs;
           const fix = task({ employee: 'developer', title: `문제 고치기 ${repairs}`, prompt: `${developer.prompt}\n\n테스트·검토가 찾은 문제를 고치세요:\n${failures.map(({ result }) => [result.summary, ...result.problems].join('\n')).join('\n')}`, modifiesCode: true });
+          Object.assign(fix, selection(p.employeeSettings, 'developer', 'normal', true));
           const checks = [task({ employee: 'tester', title: '다시 시험', prompt: '수정한 결과를 프로그램으로 직접 실행해 다시 시험하세요.', modifiesCode: false }),
             ...batch.filter(t => t.employee === 'reviewer').map(t => task({ employee: 'reviewer', title: '다시 검토', prompt: t.prompt, modifiesCode: false }))];
           r.tasks!.splice(index + 1, 0, fix, ...checks); employees.developer.status = 'queued';
-          for (const check of checks) employees[check.employee].status = 'queued';
+          for (const check of checks) { Object.assign(check, selection(p.employeeSettings, check.employee, 'normal', true)); employees[check.employee].status = 'queued'; }
           publish();
         } else {
           r.flowNotice = failures.every(({ t }) => ['tester', 'reviewer'].includes(t.employee)) && repairs >= repairLimit
@@ -230,7 +238,7 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
     leaderActive = true; employees.leader.status = 'running'; r.activity = planning ? '팀장이 계획을 준비하는 중' : '팀장이 결과를 보고하는 중'; publish();
     const permissions = access('leader', () => leaderActive && active() && turn === leaderTurn);
     try {
-      const started = runner.start({ projectPath: p.path, prompt: withMemo('leader', r.resumed ? continuation(prompt, r.text) : prompt), sessionId: r.sessionId, role: 'leader', model: defaultModels.leader, ...permissions, question: text => {
+      const started = runner.start({ projectPath: p.path, prompt: withMemo('leader', r.resumed ? continuation(prompt, r.text) : prompt), sessionId: r.sessionId, role: 'leader', ...selection(p.employeeSettings, 'leader'), ...permissions, question: text => {
         if (!active() || !leaderActive || turn !== leaderTurn) return '끝난 차례입니다.';
         if (planning && r.tasks) return '이미 계획을 받았습니다. 이번 계획을 마친 뒤 다시 물어 주세요.';
         r.question = text; publish(); return '사용자의 답을 기다립니다. 이번 차례를 마치세요.';

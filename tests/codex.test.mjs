@@ -110,3 +110,10 @@ test('저장한 Codex 대화가 없어졌으면 같은 하던 내용 요약으�
   assert.equal(fresh.params.permissions, 'space-read'); assert.equal(fresh.params.approvalPolicy, 'never');
   assert.equal(messages.find(m => m.method === 'turn/start').params.input[0].text, '하던 조사와 읽은 자료 요약');
 });
+
+
+test('사용량과 한도: Codex 누적 증가분만 더하고 캐시·반복 알림·이전 대화를 구분한다', async t => {
+  const f = await fixture(t, 'usage'); f.start(); await waitFor(() => f.fake.calls.length === 2);
+  assert.deepEqual(f.state().usage.researcher, { input: 17, output: 8, cacheRead: 5, cacheCreation: 3 });
+  assert.deepEqual(f.state().limits.codex.primary, { usedPercent: 42, resetsAt: 12345, windowMinutes: 300 });
+});
