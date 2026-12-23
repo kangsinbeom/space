@@ -29,3 +29,15 @@ test-results/
 
 # macOS
 .DS_Store
+node_modules/
+out/
+dist/
+
+# 추가 비밀값 파일
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+credentials.json
+.npmrc
+.netrc

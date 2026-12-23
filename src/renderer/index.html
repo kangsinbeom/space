@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Space</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <aside><h1>Space</h1><button id="add">폴더로 프로젝트 추가</button><nav id="projects" aria-label="프로젝트"></nav></aside>
+  <main>
+    <header><h2 id="title">프로젝트를 추가해 주세요</h2><p>팀장 · Claude</p></header>
+    <section id="conversation" aria-label="팀장과 대화"></section>
+    <p id="error" role="alert"></p>
+    <form id="composer">
+      <label class="sr-only" for="message">팀장에게 할 말</label>
+      <textarea id="message" placeholder="팀장에게 말해 보세요" rows="3" disabled></textarea>
+      <div class="controls"><small>Enter 보내기 · Shift+Enter 줄바꿈</small><button id="send" type="submit" disabled>보내기</button><button id="stop" type="button" hidden>중단</button></div>
+    </form>
+  </main>
+</body>
+</html>
