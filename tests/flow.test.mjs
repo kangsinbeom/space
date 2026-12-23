@@ -123,7 +123,7 @@ test('#17 중단: 실행 직원·허락 대기·남은 작업을 모두 막고 �
   const f = await fixture(t); const call = await f.plan([dev(), tester]); const pending = call.use('Bash', { command: 'rm source.txt' });
   f.act({ type: 'stop' }); assert.equal((await pending).allowed, false); assert.equal(call.stopped, true);
   assert.equal(f.state().permissions[0].answer, 'invalid'); assert.equal(f.reply().status, 'stopped');
-  assert.ok(f.reply().tasks.every(t => t.status === 'failed')); assert.match(call.input.report({ passed: true, summary: '늦은 보고', problems: [] }), /중단/);
+  assert.ok(f.reply().tasks.every(t => t.status === 'stopped')); assert.match(call.input.report({ passed: true, summary: '늦은 보고', problems: [] }), /중단/);
   call.emit({ type: 'done' }); await new Promise(resolve => setImmediate(resolve)); assert.equal(f.fake.calls.length, 2);
 });
 

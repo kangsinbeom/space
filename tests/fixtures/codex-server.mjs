@@ -19,12 +19,15 @@ createInterface({ input: process.stdin }).on('line', line => {
     send({ method: 'item/started', params: { item: { type: 'commandExecution', command: 'cat source.txt', status: 'inProgress' } } });
     send({ method: 'item/agentMessage/delta', params: { delta: '조사 중' } });
     if (mode === 'disconnect') { process.exit(0); }
-    if (mode === 'hang') return;
+    if (['hang', 'steer', 'steer-failed'].includes(mode)) return;
     if (mode === 'requests') {
       for (const [i, method] of ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval', 'unknown/request'].entries()) send({ id: 100 + i, method, params: { command: 'touch forbidden', reason: '시험 요청' } });
       return;
     }
     finish();
+  } else if (m.method === 'turn/steer') {
+    send(mode === 'steer-failed' ? { id: m.id, error: { message: '받아들이지 못함' } } : { id: m.id, result: { turnId: 'fake-turn' } });
+    send({ method: 'item/completed', params: { item: { type: 'agentMessage', phase: 'commentary', text: '추가 지시 처리 뒤 활동' } } });
   } else if (m.id === 103) finish();
 });
 function finish() {

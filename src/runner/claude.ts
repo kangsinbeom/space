@@ -6,6 +6,7 @@ import { testOutputPaths } from '../brain/snapshots.js';
 import { defaultModels, employeeNames } from './types.js';
 import { homedir, tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
+import type { SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { Runner } from './types.js';
 import { inspectTool, pushForm, secretNames } from './guard.js';
 import type { createProcesses } from './processes.js';
@@ -74,15 +75,31 @@ export function createClaudeRunner({ executable, env, processes }: {
     let pending = '', timer: NodeJS.Timeout | undefined, wrote = false;
     const flush = () => { clearTimeout(timer); timer = undefined; if (pending && !stopped) emit({ type: 'text', text: pending }); pending = ''; };
     const write = (text: string) => { wrote = true; pending += text; timer ??= setTimeout(flush, 100); };
-    const stop = () => { flush(); stopped = true; if (child) processes.stop(child); abortController.abort(); };
+    const inputs: SDKUserMessage[] = [];
+    let wake: (() => void) | undefined;
+    const sent = new Set<string>();
+    const send = (messageId: string, text: string) => {
+      if (stopped) return;
+      sent.add(messageId);
+      inputs.push({ type: 'user', uuid: messageId as `${string}-${string}-${string}-${string}-${string}`, message: { role: 'user', content: text }, parent_tool_use_id: null }); wake?.();
+    };
+    const stop = () => { wake?.(); flush(); stopped = true; if (child) processes.stop(child); abortController.abort(); };
     const run = async (sessionId: string | undefined): Promise<void> => {
       try {
         if (!executable) throw new Error('claude를 찾지 못했습니다. Claude Code를 설치하고 터미널에서 로그인한 뒤 앱을 다시 열어 주세요.');
         // 파일을 훑지 않고 이름 규칙으로 닫는다. 샌드박스는 실제 경로로 판정하므로 바로 가기도 막힌다.
         const secrets = [...secretNames, ...(input.policy?.secrets ?? [])].flatMap(p => [join(input.projectPath, p), join(input.projectPath, '**', p)]);
         let finished = false;
+        let ending: NodeJS.Timeout | undefined;
         let streamedBlock = false;
-        for await (const message of query({ prompt: (async function* () { yield { type: 'user' as const, message: { role: 'user' as const, content: input.prompt }, parent_tool_use_id: null }; })(), options: {
+        for await (const message of query({ prompt: (async function* () {
+          yield { type: 'user' as const, message: { role: 'user' as const, content: input.prompt }, parent_tool_use_id: null };
+          while (!stopped) {
+            if (!inputs.length) await new Promise<void>(resolve => { wake = resolve; });
+            wake = undefined;
+            while (inputs.length && !stopped) yield inputs.shift()!;
+          }
+        })(), options: {
           cwd: testDirectory ?? input.projectPath, pathToClaudeCodeExecutable: executable, env,
           model: input.model ?? defaultModels[input.role ?? 'leader'], settingSources: [], strictMcpConfig: true, mcpServers: { office },
           tools: developer ? ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'Bash'] : tester ? ['Read', 'Grep', 'Glob', 'Bash'] : ['Read', 'Grep', 'Glob'], permissionMode: 'default', includePartialMessages: true,
@@ -124,7 +141,12 @@ export function createClaudeRunner({ executable, env, processes }: {
           },
         } })) {
           if (stopped) break;
+          clearTimeout(ending);
           if ('session_id' in message && message.session_id) emit({ type: 'session', sessionId: message.session_id });
+          if ((message.type === 'assistant' || message.type === 'stream_event' || (message.type === 'result' && message.subtype === 'success' && !message.is_error)) && !('parent_tool_use_id' in message && message.parent_tool_use_id)) {
+            const ids = 'user_message_uuids' in message ? message.user_message_uuids : 'user_message_uuid' in message && message.user_message_uuid ? [message.user_message_uuid] : [];
+            for (const id of ids ?? []) if (sent.delete(id)) emit({ type: 'read', messageId: id });
+          }
           if (message.type === 'stream_event') {
             if (message.event.type === 'message_start') streamedBlock = false;
             // 파일을 읽기 전과 뒤의 말이 붙지 않게 띄운다.
@@ -138,7 +160,10 @@ export function createClaudeRunner({ executable, env, processes }: {
           }
           if (message.type === 'result') {
             finished = true; flush();
-            if (message.subtype === 'success' && !message.is_error) emit({ type: 'done' });
+            if (message.subtype === 'success' && !message.is_error) {
+              // 끝나는 순간 들어온 지시는 다음 차례로 이어진다. 이어지지 않으면 잠시 뒤 끝낸다.
+              if (sent.size) ending = setTimeout(() => emit({ type: 'done' }), 10_000); else emit({ type: 'done' });
+            }
             else if (sessionId && lostSession(message.subtype === 'success' ? message.result : message.errors.join('\n'))) return await run(undefined);
             else emit({ type: 'failed', reason: friendlyFailure(message.subtype === 'success' ? message.result : message.errors.join('\n'), who) });
           }
@@ -152,6 +177,6 @@ export function createClaudeRunner({ executable, env, processes }: {
       } finally { if (child) processes.stop(child); if (testDirectory) rmSync(testDirectory, { recursive: true, force: true }); }
     };
     void run(input.sessionId);
-    return { stop };
+    return { stop, send };
   } };
 }

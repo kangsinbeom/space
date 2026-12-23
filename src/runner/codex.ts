@@ -37,9 +37,18 @@ export function createCodexRunner({ executable, env, processes }: {
 }): Runner {
   return { start(input, emit) {
     let stopped = false, id = 0, finalText = '';
+    let threadId: string | undefined, turnId: string | undefined;
     let child: ReturnType<typeof processes.spawn> | undefined;
     const pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
     let startup: NodeJS.Timeout | undefined;
+    const messages: { id: string; text: string }[] = [];
+    const steer = () => {
+      if (stopped || !threadId || !turnId) return;
+      for (const message of messages.splice(0)) {
+        void call('turn/steer', { threadId, expectedTurnId: turnId, input: [{ type: 'text', text: message.text, text_elements: [] }] })
+          .then(() => { if (!stopped) emit({ type: 'read', messageId: message.id }); }, () => { /* 받아들인 신호가 없으면 전달됨으로 둔다. */ });
+      }
+    };
     const stop = () => {
       if (stopped) return;
       stopped = true; clearTimeout(startup);
@@ -77,6 +86,8 @@ export function createCodexRunner({ executable, env, processes }: {
             } else if (m.id !== undefined) {
               const waiter = pending.get(m.id); pending.delete(m.id);
               if (m.error) waiter?.reject(new Error(m.error.message)); else waiter?.resolve(m.result);
+            } else if (m.method === 'turn/started') {
+              turnId = m.params.turn.id; steer();
             } else if (m.method === 'item/started' || m.method === 'item/completed') {
               const item = m.params.item;
               if (item.type === 'commandExecution') emit({ type: 'activity', text: `명령 ${m.method === 'item/started' ? '실행 중' : '실행 결과'}: ${item.command}${item.status ? ` (${item.status})` : ''}` });
@@ -109,12 +120,16 @@ export function createCodexRunner({ executable, env, processes }: {
           developerInstructions: `${input.role === 'researcher' ? '당신은 조사 직원입니다. 다음 직원에게 넘길 짧은 조사 요약을 summary에 적으세요.' : '당신은 검토 직원입니다. 수정 결과를 읽고 통과 여부와 고쳐야 할 문제 목록을 적으세요.'} 파일을 고치거나 네트워크에 연결하지 마세요. 막힌 일을 우회하지 마세요. 한국어로 보고하세요.`,
         });
         if (thread.activePermissionProfile?.id !== profile || thread.activePermissionProfile.extends != null || thread.approvalPolicy !== 'never' || thread.approvalsReviewer !== 'user') throw new Error('읽기 권한과 승인 설정이 요청과 달라 일을 시작하지 않았습니다.');
-        emit({ type: 'session', sessionId: thread.thread.id });
+        threadId = thread.thread.id;
+        emit({ type: 'session', sessionId: threadId });
         clearTimeout(startup);
-        await call('turn/start', { threadId: thread.thread.id, input: [{ type: 'text', text: input.prompt, text_elements: [] }], outputSchema });
+        const started = await call<{ turn: { id: string } }>('turn/start', { threadId: thread.thread.id, input: [{ type: 'text', text: input.prompt, text_elements: [] }], outputSchema });
+        turnId = started.turn.id; steer();
       } catch (error) { end({ type: 'failed', reason: failure(error instanceof Error ? error.message : String(error)) }); }
     };
     void run();
-    return { stop };
+    return { stop, send(messageId, text) {
+      if (!stopped) { messages.push({ id: messageId, text }); steer(); }
+    } };
   } };
 }

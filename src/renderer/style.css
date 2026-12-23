@@ -58,3 +58,8 @@ textarea { resize: vertical; width: 100%; min-height: 42px; max-height: 120px; p
 
 .work-label { left: 30%; bottom: 5%; } .lounge-label { left: 80%; top: 62%; } .pantry-label { left: 83%; bottom: 5%; }
 #office-stage[data-small="true"] .office-actor span { display: none; }
+
+dialog { width: min(760px, 90vw); max-height: 85vh; overflow: auto; border: 2px solid var(--accent); border-radius: 7px; background: var(--bg); color: var(--text); }
+dialog::backdrop { background: #0008; }
+#history-content { white-space: pre-wrap; overflow-wrap: anywhere; }
+.controls { flex-wrap: wrap; }

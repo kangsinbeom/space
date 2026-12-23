@@ -17,7 +17,7 @@
     </section>
     <div id="employees" aria-label="직원 상태와 선택"></div>
     <div class="deck"><section class="task-panel"><h3>진행 중인 일</h3><ul id="tasks"></ul></section><section class="dialogue">
-    <div class="dialogue-heading"><h3 id="employee-title">밤비 · 팀장</h3><button id="permission-notice" type="button" aria-live="polite" hidden></button></div>
+    <div class="dialogue-heading"><h3 id="employee-title">밤비 · 팀장</h3><button id="history-open" type="button" disabled>지난 대화</button><button id="clear-open" type="button" disabled>기록 지우기</button><button id="permission-notice" type="button" aria-live="polite" hidden></button></div>
     <details id="policy-panel" hidden>
       <summary>개발 작업 전 프로젝트 목록 확인</summary>
       <form id="policy-form">
@@ -37,9 +37,11 @@
     <form id="composer">
       <label class="sr-only" for="message">팀장에게 할 말</label>
       <textarea id="message" placeholder="팀장에게 말해 보세요" rows="3" disabled></textarea>
-      <div class="controls"><small>Enter 보내기 · Shift+Enter 줄바꿈</small><button id="send" type="submit" disabled>보내기</button><button id="stop" type="button" hidden>중단</button></div>
+      <div class="controls"><small>Enter 보내기 · Shift+Enter 줄바꿈</small><button id="send" type="submit" disabled>보내기</button><button id="interrupt" type="button" hidden>중단하고 지시</button><button id="stop" type="button" hidden>중단</button></div>
     </form>
     </section></div>
   </main>
+  <dialog id="history"><h3 id="history-title">지난 대화</h3><section id="history-content"></section><button id="history-close" type="button">닫기</button></dialog>
+  <dialog id="clear-confirm"><h3>기록을 지울까요?</h3><p>이 프로젝트의 모든 직원 대화와 작업 기록, 되돌리기용 저장 상태도 함께 지워집니다. 지운 기록은 되살릴 수 없습니다.</p><button id="clear-cancel" type="button">취소</button><button id="clear-confirmed" type="button">모두 지우기</button></dialog>
 </body>
 </html>

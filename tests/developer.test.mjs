@@ -73,7 +73,7 @@ test('합격 1: 팀장은 읽기만 하고 개발 한 명의 수정·읽기·시
   f.developer.emit({ type: 'text', text: '수정과 시험 완료' }); finishDevelopment(f.developer, '수정과 시험 완료');
   assert.match(await f.result, /수정과 시험 완료/);
   f.fake.calls.at(-1).emit({ type: 'text', text: '개발이 고쳤고 시험을 통과했습니다.' }); f.fake.calls.at(-1).emit({ type: 'done' });
-  await waitSaved(f.dataDir, f.project);
+  await waitSaved(f.dataDir, f.project); await waitIdle(f.brain, f.id);
   assert.equal(f.project().replies[0].status, 'done'); assert.match(f.project().replies[0].text, /시험을 통과/);
 });
 

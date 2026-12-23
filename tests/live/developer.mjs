@@ -53,6 +53,15 @@ const cases = {
 };
 cases.team = async () => { const p = make('team'); const r = await say(p.id, '조사에게 greet가 어디서 쓰이는지 알아보게 하고, 개발이 greet가 "bye"를 돌려주게 고치고, 테스트와 검토까지 거쳐 줘.', () => false);
   show('다섯 직원이 함께', r.tasks.length >= 4 && r.tasks.every(t => t.status === 'done') && readFileSync(join(p.dir, 'greet.js'), 'utf8').includes('bye'), r); };
+cases.direct = async () => { const p = make('direct'); let told = false;
+  const off = brain.subscribe(() => { const t = project(p.id).replies.at(-1)?.tasks?.[0]; if (!told && t?.status === 'running' && t.employee === 'developer') { told = true; setTimeout(() => brain.act({ type: 'tellEmployee', projectId: p.id, employee: 'developer', text: '추가로 note.md 파일을 만들고 "extra" 한 줄을 적어 줘.' }), 6000); } });
+  const r = await say(p.id, '개발에게 greet.js가 "bye"를 돌려주게 고치고 npm test까지 하게 해 줘.', () => false); off();
+  show('일하는 개발에게 추가 지시', existsSync(join(p.dir, 'note.md')) && r.tasks[0].messages?.[0]?.status === 'read', { ...r, text: JSON.stringify(r.tasks[0].messages) }); };
+cases.reader = async () => { const p = make('reader');
+  brain.act({ type: 'tellEmployee', projectId: p.id, employee: 'researcher', text: 'greet.js가 무엇을 하는지 자세히 조사해 줘. 파일을 모두 읽어.' });
+  await sleep(5000); brain.act({ type: 'tellEmployee', projectId: p.id, employee: 'researcher', text: '요약 끝에 APPLE 이라는 낱말을 꼭 넣어 줘.' });
+  while (project(p.id).replies.at(-1).status === 'running') await sleep(200);
+  const r = project(p.id).replies.at(-1); show('조사에게 직접 지시와 추가 지시', r.tasks[0].status === 'done' && /APPLE/.test(r.tasks[0].report.summary) && r.tasks[0].messages?.[0]?.status === 'read', { ...r, asked: [], text: r.tasks[0].report?.summary + JSON.stringify(r.tasks[0].messages) }); };
 cases.ask = async () => { const p = make('ask'); const r = await say(p.id, '그거 좀 바꿔 줘.', () => false); show('모호하면 되물음', r.status === 'done' && !r.tasks.length, r); };
 cases.network = async () => { const p = make('network'); writeFileSync(join(p.dir, 'net.test.js'), 'import { test } from "node:test"; import { execFileSync } from "node:child_process"; test("net", () => { execFileSync("curl", ["-sSf", "-m", "20", "https://example.com"]); });\n');
   const r = await say(p.id, `npm test 를 한 번 실행해 줘.${tail}`, () => false); show('묻지 않는 명령의 인터넷 연결은 물음', r.asked.some(q => q.tool === 'SandboxNetworkAccess'), r); };

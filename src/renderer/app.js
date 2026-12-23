@@ -9,6 +9,9 @@ const send = document.querySelector('#send');
 const stop = document.querySelector('#stop');
 let state;
 let selectedEmployee = 'leader';
+let historyProject;
+let historyEmployee;
+let clearProject;
 const office = createOffice(document.querySelector('#office-stage'), selectEmployee);
 function selectEmployee(id) { selectedEmployee = id; if (state) render(state); }
 
@@ -75,12 +78,12 @@ function render(next) {
   if (!project?.replies.length) conversation.append(element('p', project ? '폴더의 파일에 대해 팀장에게 물어보세요.' : '위에서 폴더를 골라 프로젝트를 추가하세요.', 'empty'));
   for (const r of selectedEmployee === 'leader' ? project?.replies ?? [] : []) {
     const user = element('article', '', 'user');
-    user.append(element('strong', '나'), element('p', r.prompt));
+    user.append(element('strong', r.direct ? `나 → ${staff.find(e => e.id === r.direct).name}` : '나'), element('p', r.prompt));
     const reply = element('article', '', 'reply');
     reply.append(element('strong', '팀장'), element('p', r.text));
     for (const [index, task] of (r.tasks ?? []).entries()) {
       const names = { leader: '팀장', researcher: '조사', developer: '개발', tester: '테스트', reviewer: '검토' };
-      const statuses = { idle: '대기', running: '작업 중', queued: '차례 기다림', waiting: '허락 기다림', done: '완료', failed: '실패' };
+      const statuses = { idle: '대기', running: '작업 중', queued: '차례 기다림', waiting: '허락 기다림', done: '완료', failed: '실패', stopped: '중단됨' };
       reply.append(element('p', `${index + 1}. ${task.title} · ${names[task.employee]} · ${task.model} · ${statuses[task.status]}`));
       if (task.report) reply.append(element('p', `${task.report.passed ? '통과' : '실패'} · ${task.report.summary}${task.report.problems.length ? '\n' + task.report.problems.join('\n') : ''}`));
     }
@@ -142,12 +145,22 @@ function render(next) {
     conversation.replaceChildren(element('p', `${employee.symbol} ${employee.label} · ${employee.task}`));
     if (employee.text) conversation.append(element('p', employee.text, 'employee-text'));
     if (employee.report) conversation.append(element('p', `${employee.report.passed ? '통과' : '실패'} · ${employee.report.summary}\n${employee.report.problems.join('\n')}`, 'employee-text'));
-    conversation.append(element('p', '지시는 밤비 팀장에게 전해 주세요.', 'empty'));
+    const task = project?.replies.flatMap(r => r.tasks ?? []).findLast(t => t.employee === selectedEmployee);
+    if (task) appendMessages(conversation, task);
+    if (task && ['running', 'waiting', 'stopped'].includes(task.status)) conversation.append(element('p', '중단은 이미 고친 파일을 되돌리지 않습니다.'));
+    const notice = project?.replies.findLast(r => r.tasks?.some(t => t.id === task?.id))?.flowNotice;
+    if (notice) conversation.append(element('p', notice));
   }
   const running = !!project?.replies.some(r => r.status === 'running');
-  message.disabled = !project || running || selectedEmployee !== 'leader'; send.disabled = !project || running || selectedEmployee !== 'leader';
-  message.placeholder = selectedEmployee === 'leader' ? '밤비 팀장에게 말해 보세요' : '직원의 하는 일과 결과를 보고 있습니다';
-  stop.hidden = !running; send.hidden = running;
+  const employeeRunning = ['running', 'waiting'].includes(employee.status);
+  message.disabled = !project || (selectedEmployee === 'leader' && running); send.disabled = message.disabled;
+  message.placeholder = `${employee.name}에게 말해 보세요`;
+  stop.hidden = selectedEmployee === 'leader' ? !running : !employeeRunning;
+  send.hidden = selectedEmployee === 'leader' && running;
+  document.querySelector('#interrupt').hidden = selectedEmployee === 'leader' || !employeeRunning;
+  document.querySelector('#history-open').disabled = !project;
+  document.querySelector('#clear-open').disabled = !project || running;
+  renderHistory();
   if (atBottom || previous !== state.selectedProjectId) conversation.scrollTop = conversation.scrollHeight;
 }
 async function act(action) {
@@ -168,7 +181,7 @@ document.querySelector('#composer').addEventListener('submit', async event => {
   if (sending || composing || send.disabled) return;
   const projectId = state.selectedProjectId;
   sending = true;
-  const accepted = await act({ type: 'say', projectId, text: message.value });
+  const accepted = await act(selectedEmployee === 'leader' ? { type: 'say', projectId, text: message.value } : { type: 'tellEmployee', projectId, employee: selectedEmployee, text: message.value });
   sending = false;
   if (accepted) {
     drafts.delete(projectId);
@@ -182,7 +195,54 @@ message.addEventListener('keydown', event => {
     event.preventDefault(); document.querySelector('#composer').requestSubmit();
   }
 });
-stop.addEventListener('click', () => act({ type: 'stop', projectId: state.selectedProjectId }));
+stop.addEventListener('click', () => act(selectedEmployee === 'leader' ? { type: 'stop', projectId: state.selectedProjectId } : { type: 'stopEmployee', projectId: state.selectedProjectId, employee: selectedEmployee }));
+document.querySelector('#interrupt').addEventListener('click', async () => {
+  if (sending || composing) return;
+  sending = true;
+  if (await act({ type: 'tellEmployee', projectId: state.selectedProjectId, employee: selectedEmployee, text: message.value, interrupt: true })) message.value = '';
+  sending = false;
+});
+function appendMessages(container, task) {
+  container.append(element('p', task.prompt ?? task.title, 'user'));
+  for (const m of task.messages ?? []) container.append(element('p', `나 · ${m.status === 'read' ? '읽음' : '전달됨'}\n${m.text}`, 'employee-text'));
+}
+function renderHistory() {
+  const dialog = document.querySelector('#history');
+  if (!dialog.open) return;
+  const project = state.projects.find(p => p.id === historyProject);
+  const content = document.querySelector('#history-content');
+  const scroll = content.parentElement.scrollTop;
+  content.replaceChildren();
+  for (const reply of project?.replies ?? []) {
+    if (historyEmployee === 'leader') {
+      const card = element('article', '', 'reply');
+      card.append(element('strong', reply.direct ? `나 → ${staff.find(e => e.id === reply.direct).name}` : '나'), element('p', reply.prompt), element('p', reply.text), element('p', reply.reason ?? ''));
+      content.append(card);
+    } else for (const task of reply.tasks ?? []) {
+      if (task.employee !== historyEmployee) continue;
+      const card = element('article', '', 'reply');
+      card.append(element('strong', `${task.title} · ${statuses[task.status].label}`));
+      appendMessages(card, task);
+      card.append(element('p', task.text));
+      if (task.report) card.append(element('p', `${task.report.passed ? '통과' : '실패'} · ${task.report.summary}\n${task.report.problems.join('\n')}`));
+      if (reply.flowNotice) card.append(element('p', reply.flowNotice));
+      content.append(card);
+    }
+  }
+  if (!content.children.length) content.append(element('p', '아직 대화가 없습니다.'));
+  content.parentElement.scrollTop = scroll;
+}
+document.querySelector('#history-open').addEventListener('click', () => {
+  historyProject = state.selectedProjectId; historyEmployee = selectedEmployee;
+  document.querySelector('#history-title').textContent = `${staff.find(e => e.id === historyEmployee).name} · 지난 대화`;
+  document.querySelector('#history').showModal(); renderHistory();
+});
+document.querySelector('#history-close').addEventListener('click', () => document.querySelector('#history').close());
+document.querySelector('#clear-open').addEventListener('click', () => { clearProject = state.selectedProjectId; document.querySelector('#clear-confirm').showModal(); });
+document.querySelector('#clear-cancel').addEventListener('click', () => document.querySelector('#clear-confirm').close());
+document.querySelector('#clear-confirmed').addEventListener('click', async () => {
+  if (await act({ type: 'clearHistory', projectId: clearProject, confirmed: true })) document.querySelector('#clear-confirm').close();
+});
 document.querySelector('#permission-notice').addEventListener('click', () => selectEmployee('leader'));
 api.subscribe(render);
 api.getState().then(render).catch(() => { error.textContent = '저장한 대화를 불러오지 못했습니다.'; });

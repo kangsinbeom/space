@@ -75,3 +75,22 @@ test('#18 설치 안내: codex 실행 파일이 없으면 쉬운 말로 알린�
   const f = await fixture(t, '', '/no-such-space-codex'); f.start(); await waitFor(() => f.fake.calls.length === 2);
   assert.match(f.reply().tasks[0].report.summary, /codex를 찾지 못했습니다/);
 });
+
+for (const mode of ['steer', 'steer-failed']) test(`추가 지시는 turn/steer로 보내고 수락 응답에만 읽음: ${mode}`, async t => {
+  const f = await fixture(t, mode); f.start();
+  await waitFor(async () => (await f.messages()).some(m => m.method === 'turn/start'));
+  assert.equal(f.act({ type: 'tellEmployee', employee: 'researcher', text: '추가로 확인해 주세요' }).ok, true);
+  assert.equal(f.reply().tasks[0].messages[0].status, 'delivered');
+  await waitFor(() => f.reply().tasks[0].text.includes('추가 지시 처리 뒤 활동'));
+  assert.equal(f.reply().tasks[0].messages[0].status, mode === 'steer' ? 'read' : 'delivered');
+  const steer = (await f.messages()).find(m => m.method === 'turn/steer');
+  assert.equal(steer.params.threadId, 'fake-thread'); assert.equal(steer.params.expectedTurnId, 'fake-turn');
+  assert.equal(steer.params.input[0].text, '추가로 확인해 주세요');
+});
+test('Codex 시작 중 추가 지시도 차례 번호를 받은 뒤 전달한다', async t => {
+  const f = await fixture(t, 'steer'); f.start();
+  await waitFor(() => f.reply().tasks[0].status === 'running');
+  f.act({ type: 'tellEmployee', employee: 'researcher', text: '시작 중 지시' });
+  await waitFor(() => f.reply().tasks[0].messages[0].status === 'read');
+  assert.equal((await f.messages()).find(m => m.method === 'turn/steer').params.input[0].text, '시작 중 지시');
+});

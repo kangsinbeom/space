@@ -5,7 +5,7 @@ import { createSnapshots } from './snapshots.js';
 import type { Preview, SavedSnapshot } from './snapshots.js';
 import { atomicWrite } from '../storage.js';
 import { inspectTool } from '../runner/guard.js';
-import { employeeNames } from '../runner/types.js';
+import { defaultModels, employeeNames } from '../runner/types.js';
 import { createFlow, idleEmployees } from './flow.js';
 import type { Task, Employees } from './flow.js';
 import type { Policy, ToolResult, Role } from '../runner/types.js';
@@ -14,7 +14,7 @@ import type { Runner } from '../runner/types.js';
 export type Reply = {
   id: string; prompt: string; text: string; activity: string;
   status: 'running' | 'done' | 'failed' | 'stopped'; reason?: string; createdAt: string;
-  tasks?: Task[]; flowNotice?: string;
+  tasks?: Task[]; flowNotice?: string; direct?: Role;
   snapshots?: SavedSnapshot[]; snapshotExcluded?: string[];
 };
 export type Permission = { id: string; replyId: string; employee: string; tool: string; input: Record<string, unknown>; command: string; reason: string; requestedAt: string; answeredAt?: string; answer: 'pending' | 'allow' | 'deny' | 'invalid' };
@@ -25,6 +25,9 @@ export type Action =
   | { type: 'selectProject'; projectId: string }
   | { type: 'say'; projectId: string; text: string }
   | { type: 'stop'; projectId: string }
+  | { type: 'tellEmployee'; projectId: string; employee: Role; text: string; interrupt?: boolean }
+  | { type: 'stopEmployee'; projectId: string; employee: Role }
+  | { type: 'clearHistory'; projectId: string; confirmed: boolean }
   | { type: 'confirmPolicy'; projectId: string; policy: Policy; confirmed: { paid: boolean; services: boolean; secrets: boolean } }
   | { type: 'previewRestore'; projectId: string; snapshotId: string }
   | { type: 'confirmRestore'; projectId: string; token: string; overwrite: boolean }
@@ -156,15 +159,42 @@ export function createBrain({ dataDir, runner, now }: { dataDir: string; runner:
       return { ok: true };
     }
     const active = p.replies.find(r => r.status === 'running');
+    if (action.type === 'clearHistory') {
+      if (active || flows.has(p.id)) return { ok: false, reason: '일하는 중에는 기록을 지울 수 없습니다.' };
+      if (!action.confirmed) return { ok: false, reason: '대화와 작업 기록, 되돌리기용 저장 상태도 함께 지워집니다. 확인해 주세요.' };
+      restoring.add(p.id);
+      return (async (): Promise<Result> => {
+        try {
+          await snapshots.remove(p.replies.flatMap(r => r.snapshots ?? []).map(s => s.id));
+          p.replies = []; p.permissions = []; p.employees = idleEmployees();
+          delete p.sessionId; delete p.restorePreview; delete p.snapshotNotice;
+          publish(); return { ok: true };
+        } finally { restoring.delete(p.id); }
+      })();
+    }
+    if (action.type === 'stopEmployee' || action.type === 'tellEmployee') {
+      if (!Object.hasOwn(employeeNames, action.employee) || action.employee === 'leader') return { ok: false, reason: '팀장 외의 직원을 골라 주세요.' };
+      if (action.type === 'tellEmployee' && !action.text.trim()) return { ok: false, reason: '보낼 말을 적어 주세요.' };
+      const flow = flows.get(p.id);
+      if (flow?.direct(action.employee, action.type === 'tellEmployee' ? action.text.trim() : undefined, action.type === 'tellEmployee' && action.interrupt)) return { ok: true };
+      if (action.type === 'stopEmployee') return { ok: false, reason: '이 직원은 일하는 중이 아닙니다.' };
+      if (active || flow) return { ok: false, reason: '진행 중인 작업을 마친 뒤 이 직원에게 지시해 주세요.' };
+      if (!p.policy) return { ok: false, reason: '프로젝트의 세 목록을 먼저 확인해 주세요.' };
+    }
     if (action.type === 'stop') {
       if (!active) return { ok: false, reason: '진행 중인 답변이 없습니다.' };
-      active.status = 'stopped'; active.activity = ''; invalidate(p); flows.get(p.id)?.stop(); publish(); return { ok: true };
+      active.status = 'stopped'; active.activity = ''; active.reason = '중단은 이미 고친 파일을 되돌리지 않습니다.'; invalidate(p); flows.get(p.id)?.stop(); publish(); return { ok: true };
     }
     if (active) return { ok: false, reason: '팀장이 답하고 있습니다. 끝날 때까지 기다리거나 중단해 주세요.' };
     if (flows.has(p.id)) return { ok: false, reason: '작업 뒤 파일 상태를 저장하는 중입니다.' };
     delete p.restorePreview;
     if (!action.text.trim()) return { ok: false, reason: '보낼 말을 적어 주세요.' };
     const r: Reply = { id: randomUUID(), prompt: action.text.trim(), text: '', activity: '답변 준비 중', status: 'running', createdAt: now() };
+    if (action.type === 'tellEmployee') {
+      r.direct = action.employee;
+      r.tasks = [{ id: randomUUID(), employee: action.employee, title: r.prompt, prompt: r.prompt, modifiesCode: action.employee === 'developer', model: defaultModels[action.employee], status: 'queued', text: '', direct: true }];
+      if (action.employee === 'developer') r.tasks.push({ id: randomUUID(), employee: 'tester', title: '수정 결과 시험', prompt: '수정 결과를 프로그램으로 직접 실행해 시험하세요.', modifiesCode: false, model: defaultModels.tester, status: 'queued', text: '' });
+    }
     p.replies.push(r); publish();
     const flow = createFlow({ p, r, runner, snapshots, access: (role, active) => access(p, r, role, active), publish, invalidate: role => invalidate(p, role), complete: () => { flows.delete(p.id); } });
     flows.set(p.id, flow); flow.start();

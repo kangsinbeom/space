@@ -186,7 +186,11 @@ export function createSnapshots(dataDir: string, now: () => string) {
     try { await finish(undo.saved.id, root); } catch { skipped.push('되돌리기 직전 상태의 비교 기록을 남기지 못해 다시 되돌릴 때 확인이 필요합니다.'); }
     return { undo: { ...undo.saved, undo: true }, skipped };
   }
-  return { save, finish, preview, restore };
+  return { save, finish, preview, restore, async remove(ids: string[]) {
+    await ready;
+    for (const id of ids) await rm(join(home, id), { recursive: true, force: true });
+    for (const [token, plan] of plans) if (ids.includes(plan.snapshot.id)) plans.delete(token);
+  } };
 }
 
 async function safeParents(root: string, path: string, removing = false) {

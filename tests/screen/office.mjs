@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import electron from 'electron';
 const root = mkdtempSync(join(tmpdir(), 'space-office-screen-'));
-const shots = resolve('.scratch/issue-19'); mkdirSync(shots, { recursive: true });
+const shots = resolve('.scratch/issue-20'); mkdirSync(shots, { recursive: true });
 writeFileSync(join(root, 'preload.cjs'), `const {contextBridge,ipcRenderer}=require('electron');contextBridge.exposeInMainWorld('office',{getState:()=>ipcRenderer.invoke('get'),act:a=>ipcRenderer.invoke('act',a),pickFolder:async()=>null,subscribe:fn=>{ipcRenderer.on('state',(_,s)=>fn(s));return()=>{}}});`);
 const main = `
 import {app,BrowserWindow,ipcMain} from 'electron';
@@ -33,7 +33,9 @@ await win.loadFile(page);
 await win.webContents.executeJavaScript(\`const OriginalDate=Date; window.__officeHour=12; window.Date=class extends OriginalDate {constructor(...args){super(...(args.length?args:[2026,11,23,window.__officeHour]))}};0\`);
 await set(project(),12);
 await win.webContents.executeJavaScript('document.querySelector(\"#employees [data-employee=developer]\").focus();document.activeElement.click()');
-await check('쉬는 직원도 말하기는 팀장에게만 된다',()=>document.querySelector('#send').disabled&&document.activeElement.dataset.employee==='developer');
+await check('쉬는 직원에게 직접 지시할 수 있다',()=>!document.querySelector('#send').disabled&&document.activeElement.dataset.employee==='developer');
+await win.webContents.executeJavaScript('document.querySelector("#message").value="직접 수정해 주세요";document.querySelector("#composer").requestSubmit()');await action('tellEmployee');
+assert.equal(actions.at(-1).employee,'developer');
 await win.webContents.executeJavaScript('document.querySelector(\"#employees [data-employee=leader]\").click()');
 await check('팀장을 선택하면 말하기가 열린다',()=>!document.querySelector('#send').disabled);
 
@@ -47,7 +49,23 @@ await set(working,12);await pause(6500);
 await check('진행 중인 일 목록과 계획을 보존한다',()=>document.querySelectorAll('#tasks li').length===3&&document.querySelector('#conversation').innerText.includes('목록 화면 수정'));
 await shot('2-셋이작업중.png');
 await win.webContents.executeJavaScript('document.querySelector(\"#employees [data-employee=developer]\").click()');
-await check('직원 선택은 하는 일과 결과를 보이고 말하기는 팀장에게만 된다',()=>document.querySelector('#employee-title').innerText.includes('토리')&&document.querySelector('#conversation').innerText.includes('목록을 수정')&&document.querySelector('#send').disabled);
+await check('직원 선택은 하는 일과 대화와 직접 지시와 중단을 보인다',()=>document.querySelector('#employee-title').innerText.includes('토리')&&document.querySelector('#conversation').innerText.includes('목록을 수정')&&!document.querySelector('#send').disabled&&!document.querySelector('#stop').hidden&&!document.querySelector('#interrupt').hidden);
+await check('작업 중 기록 지우기를 막고 중단은 파일을 되돌리지 않음을 알린다',()=>document.querySelector('#clear-open').disabled&&document.querySelector('#conversation').innerText.includes('이미 고친 파일을 되돌리지'));
+await win.webContents.executeJavaScript('document.querySelector("#message").value="추가 확인";document.querySelector("#composer").requestSubmit()');await action('tellEmployee');
+assert.equal(actions.at(-1).text,'추가 확인');assert.equal(actions.at(-1).interrupt,undefined);
+await win.webContents.executeJavaScript('document.querySelector("#message").value="다른 방법";document.querySelector("#interrupt").click()');await action('tellEmployee');await pause(50);
+assert.equal(actions.at(-1).interrupt,true);
+await win.webContents.executeJavaScript('document.querySelector("#stop").click()');await action('stopEmployee');
+working.replies[0].tasks[0].prompt='목록을 고쳐 주세요';
+working.replies[0].tasks[0].messages=[{id:'m',text:'추가 지시 내용',status:'delivered'},{id:'n',text:'확인한 지시 내용',status:'read'}];
+working.replies[0].tasks[0].report={passed:true,summary:'긴 보고 내용 '.repeat(1000),problems:[]};
+await set(working,12);
+await check('전달됨과 읽음을 구분해 보인다',()=>document.querySelector('#conversation').innerText.includes('전달됨')&&document.querySelector('#conversation').innerText.includes('읽음'));
+await win.webContents.executeJavaScript('document.querySelector("#history-open").click()');
+await check('직원별 지난 대화 단추로 긴 보고를 끝까지 읽는다',()=>document.querySelector('#history').open&&document.querySelector('#history-title').innerText.includes('토리')&&document.querySelector('#history-content').innerText.includes('긴 보고 내용 '.repeat(999))&&document.querySelector('#history').scrollHeight>document.querySelector('#history').clientHeight);
+await shot('5-직원-지난대화.png');
+await win.webContents.executeJavaScript('document.querySelector("#history-close").click()');
+
 const waiting=structuredClone(working);waiting.employees.developer.status='waiting';waiting.replies[0].tasks[0].status='waiting';waiting.permissions=[{id:'q',replyId:'r',employee:'개발',tool:'Bash',input:{description:'저장 전에 변경 내용을 확인해 주세요.'},command:'git commit -m "'+ '목록 화면과 입력 결과를 확인하고 수정 '.repeat(12)+'"',reason:'파일 변경을 저장합니다.',answer:'pending',requestedAt:'오늘 저녁'}];
 await set(waiting,20);await pause(2100);
 await check('다른 직원 선택 중 허락 요청은 팀장이 기다린다고 알린다',()=>!document.querySelector('#permission-notice').hidden&&document.querySelector('#permission-notice').innerText.includes('밤비'));
@@ -76,6 +94,15 @@ await check('움직임 줄이기면 라운지로 바로 옮긴다',()=>{const a=
 const moving=project();moving.employees.developer.status='running';await set(moving,12);
 await check('움직임 줄이기면 걷지 않고 책상으로 바로 옮긴다',()=>{const a=document.querySelector('.office-actor[data-employee=developer]');return a.style.left==='60px'&&a.style.top==='175px'});
 win.webContents.debugger.detach();
+const history=project();history.replies=structuredClone(working.replies);history.replies[0].status='done';history.replies[0].tasks[0].status='done';
+await set(history,12);
+const actionCount=actions.length;
+await win.webContents.executeJavaScript('document.querySelector("#clear-open").click()');
+await check('지우기 확인에 모든 직원 기록과 되돌리기 저장 상태 삭제를 알린다',()=>document.querySelector('#clear-confirm').open&&document.querySelector('#clear-confirm').innerText.includes('되돌리기용 저장 상태'));
+assert.equal(actions.length,actionCount);
+await shot('6-기록지우기-확인.png');
+await win.webContents.executeJavaScript('document.querySelector("#clear-cancel").click()');assert.equal(actions.length,actionCount);
+await win.webContents.executeJavaScript('document.querySelector("#clear-open").click();document.querySelector("#clear-confirmed").click()');await action('clearHistory');assert.equal(actions.at(-1).confirmed,true);
 const restored=project();restored.replies=[{id:'saved',prompt:'수정해 줘',text:'완료했어요.',status:'done',snapshots:[{id:'s'}]}];
 restored.restorePreview={token:'restore',files:[{path:'src/menu.js',action:'restore',conflict:false}],excluded:[]};
 await set(restored,12);
@@ -87,7 +114,7 @@ state.projects.push({...project(),id:'other',name:'다른 연습'});win.webConte
 await win.webContents.executeJavaScript('document.querySelectorAll(\"#projects button\")[1].click()');await pause(50);await action('selectProject');console.log('통과: 프로젝트 고르기 보존');
 
 win.setSize(1100,900);await win.loadFile(${JSON.stringify(resolve('.scratch/issue-19/시안.html'))});await pause(250);await shot('0-선택시안.png');
-console.log('화면 캡처 네 장과 시안 저장 완료');
+console.log('직원 대화·기록 지우기를 포함한 화면 캡처와 시안 저장 완료');
 app.exit(0);
 }catch(e){console.error(e);app.exit(1)}
 });

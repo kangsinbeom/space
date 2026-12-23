@@ -6,8 +6,9 @@ import { defaultModels, employeeNames } from '../runner/types.js';
 import type { PlannedTask, Report, Role, Runner, Running, Start } from '../runner/types.js';
 
 const repairLimit = 2;
-export type EmployeeStatus = 'idle' | 'running' | 'queued' | 'waiting' | 'done' | 'failed';
-export type Task = PlannedTask & { id: string; model: string; status: EmployeeStatus; text: string; report?: Report };
+export type EmployeeStatus = 'idle' | 'running' | 'queued' | 'waiting' | 'done' | 'failed' | 'stopped';
+export type Task = PlannedTask & { id: string; model: string; status: EmployeeStatus; text: string; report?: Report; sessionId?: string; messages?: DirectMessage[]; direct?: boolean };
+export type DirectMessage = { id: string; text: string; status: 'delivered' | 'read' };
 export type Employees = Record<Role, { status: EmployeeStatus }>;
 export const idleEmployees = (): Employees => Object.fromEntries(Object.keys(employeeNames).map(role => [role, { status: 'idle' }])) as Employees;
 
@@ -19,6 +20,7 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
   let handle: Running | undefined, saved: SavedSnapshot | undefined;
   let cancelled = false, planning = true, leaderActive = false, saving = false, finished = false;
   const workers = new Set<() => void>();
+  const controls = new Map<Role, { send(id: string, text: string): void; interrupt(text?: string): void }>();
   let repairs = 0, leaderTurn = 0;
   p.employees = idleEmployees();
   const employees = p.employees;
@@ -56,7 +58,7 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
     }
     if (active()) { r.status = reason ? 'failed' : 'done'; if (reason) r.reason = reason; }
     r.activity = '';
-    employees.leader.status = cancelled || reason ? 'failed' : 'done';
+    employees.leader.status = cancelled ? 'stopped' : reason ? 'failed' : 'done';
     for (const employee of Object.values(employees)) if (['running', 'waiting', 'queued'].includes(employee.status)) employee.status = 'failed';
     for (const t of r.tasks ?? []) if (['running', 'waiting', 'queued'].includes(t.status)) t.status = 'failed';
     complete(); publish();
@@ -72,48 +74,67 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
     if (!active()) return { passed: false, summary: '사용자가 중단했습니다.', problems: [] };
     let report: Report | undefined, ranProgram = false;
     const result = await new Promise<Report>(resolve => {
-      let ended = false, workerHandle: Running | undefined;
+      let ended = false, workerHandle: Running | undefined, generation = 0;
+      let pendingInterrupt: string | undefined;
       const end = (reason?: string) => {
-        if (ended) return; ended = true; workerHandle?.stop(); workers.delete(cancel); invalidate(t.employee);
+        if (ended) return; ended = true; workerHandle?.stop(); workers.delete(cancel); controls.delete(t.employee); invalidate(t.employee);
         resolve(reason ? { passed: false, summary: reason, problems: [reason] } : report ?? { passed: false, summary: 'report 보고 없이 끝났습니다.', problems: ['직원 결과 보고가 없습니다.'] });
       };
-      const cancel = () => end('사용자가 중단했습니다.');
+      const cancel = () => { t.status = 'stopped'; end('사용자가 중단했습니다.'); };
       workers.add(cancel);
-      const permissions = access(t.employee, () => !ended && active());
-      try {
-        const started = runner.start({ projectPath: p.path, prompt: `${t.prompt}\n\n앞선 작업 결과:\n${JSON.stringify((r.tasks ?? []).filter(other => other.report).map(other => ({ title: other.title, report: other.report })))}`, role: t.employee, model: t.model, policy: structuredClone(p.policy!), ...permissions,
-          inspect(tool, args) {
-            const result = permissions.inspect!(tool, args);
-            if (tool === 'Bash' && result.decision.allowed) ranProgram = true;
-            // 계획에는 수정이 없다고 했어도 실제로 고치면 테스트를 넣는다.
-            if (['Edit', 'Write'].includes(tool) && result.decision.allowed && !t.modifiesCode) {
-              t.modifiesCode = true;
-              const index = r.tasks!.indexOf(t);
-              if (!r.tasks!.slice(index + 1).some(other => other.employee === 'tester')) { r.tasks!.splice(index + 1, 0, addedTest()); employees.tester.status = 'queued'; publish(); }
+      const launch = (prompt: string) => {
+        const turn = ++generation;
+        const permissions = access(t.employee, () => !ended && active() && turn === generation);
+        report = undefined; ranProgram = false;
+        try {
+          const started = runner.start({ projectPath: p.path, sessionId: t.sessionId, prompt: `${prompt}\n\n앞선 작업 결과:\n${JSON.stringify((r.tasks ?? []).filter(other => other.report).map(other => ({ title: other.title, report: other.report })))}`, role: t.employee, model: t.model, policy: structuredClone(p.policy!), ...permissions,
+            inspect(tool, args) {
+              const result = permissions.inspect!(tool, args);
+              if (tool === 'Bash' && result.decision.allowed) ranProgram = true;
+              // 계획에는 수정이 없다고 했어도 실제로 고치면 테스트를 넣는다.
+              if (['Edit', 'Write'].includes(tool) && result.decision.allowed && !t.modifiesCode) {
+                t.modifiesCode = true;
+                const index = r.tasks!.indexOf(t);
+                if (!r.tasks!.slice(index + 1).some(other => other.employee === 'tester')) { r.tasks!.splice(index + 1, 0, addedTest()); employees.tester.status = 'queued'; publish(); }
+              }
+              return result;
+            },
+            authorize: async (tool, args, signal) => {
+              const result = await permissions.authorize!(tool, args, signal);
+              if (tool === 'Bash' && result.allowed) ranProgram = true;
+              return result;
+            },
+            report(value) {
+              if (ended || turn !== generation || !active()) return '끝나거나 중단된 작업입니다.';
+              if (!value || typeof value.passed !== 'boolean' || typeof value.summary !== 'string' || !value.summary.trim() || !Array.isArray(value.problems) || value.problems.some(p => typeof p !== 'string')) return '통과 여부, 요약, 문제 목록을 확인해 주세요.';
+              report = structuredClone(value); return '보고를 받았습니다.';
+            },
+          }, event => {
+            if (ended || turn !== generation || !active()) return;
+            if (event.type === 'session') {
+              t.sessionId = event.sessionId;
+              if (pendingInterrupt !== undefined) { const prompt = pendingInterrupt; pendingInterrupt = undefined; controls.get(t.employee)?.interrupt(prompt); return; }
             }
-            return result;
-          },
-          authorize: async (tool, args, signal) => {
-            const result = await permissions.authorize!(tool, args, signal);
-            if (tool === 'Bash' && result.allowed) ranProgram = true;
-            return result;
-          },
-          report(value) {
-            if (ended || !active()) return '끝나거나 중단된 작업입니다.';
-            if (!value || typeof value.passed !== 'boolean' || typeof value.summary !== 'string' || !value.summary.trim() || !Array.isArray(value.problems) || value.problems.some(p => typeof p !== 'string')) return '통과 여부, 요약, 문제 목록을 확인해 주세요.';
-            report = structuredClone(value); return '보고를 받았습니다.';
-          },
-        }, event => {
-          if (ended || !active()) return;
-          if (event.type === 'text') t.text += event.text;
-          if (event.type === 'activity') r.activity = `${employeeNames[t.employee]}: ${event.text}`;
-          if (event.type === 'done') end();
-          else if (event.type === 'failed') end(event.reason);
-          else publish();
-        });
-        workerHandle = started;
-        if (ended || !active()) started.stop();
-      } catch (e) { end(e instanceof Error ? e.message : String(e)); }
+            if (event.type === 'read') { const m = t.messages?.find(m => m.id === event.messageId); if (m) m.status = 'read'; }
+            if (event.type === 'text') t.text += event.text;
+            if (event.type === 'activity') r.activity = `${employeeNames[t.employee]}: ${event.text}`;
+            if (event.type === 'done') end();
+            else if (event.type === 'failed') end(event.reason);
+            else publish();
+          });
+          workerHandle = started;
+          if (ended || !active()) started.stop();
+        } catch (e) { end(e instanceof Error ? e.message : String(e)); }
+      };
+      controls.set(t.employee, { send(id, text) { workerHandle?.send(id, text); }, interrupt(text) {
+        if (text !== undefined && !t.sessionId) { pendingInterrupt = text; return; }
+        generation++; workerHandle?.stop(); invalidate(t.employee);
+        r.flowNotice = '중단은 이미 고친 파일을 되돌리지 않습니다.';
+        t.status = 'stopped'; employees[t.employee].status = 'stopped'; publish();
+        if (text === undefined) cancel();
+        else { t.text += t.text ? '\n\n' : ''; t.status = 'running'; employees[t.employee].status = 'running'; launch(text); }
+      } });
+      launch(t.prompt);
     });
     if (t.employee === 'tester') {
       if (!ranProgram) { result.passed = false; result.problems.push('프로그램을 직접 실행한 기록이 없습니다.'); }
@@ -124,7 +145,7 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
     }
     // 개발의 문제 목록은 참고 사항일 수 있으나, 테스트가 찾은 문제는 통과로 치지 않는다.
     if (['tester', 'reviewer'].includes(t.employee) && result.problems.length) result.passed = false;
-    t.report = result; t.status = result.passed ? 'done' : 'failed'; employees[t.employee].status = t.status;
+    t.report = result; t.status = ['stopped'].includes(t.status) || cancelled ? 'stopped' : result.passed ? 'done' : 'failed'; employees[t.employee].status = t.status;
     publish(); return result;
   }
   async function execute() {
@@ -145,6 +166,11 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
         const results = await Promise.all(batch.map(worker));
         if (!active()) break;
         index += batch.length - 1;
+        if (batch.some(t => t.status === 'stopped')) {
+          r.flowNotice = '사용자가 중단했습니다. 중단은 이미 고친 파일을 되돌리지 않습니다.';
+          for (const remaining of r.tasks!.slice(index + 1)) { remaining.status = 'stopped'; employees[remaining.employee].status = 'stopped'; }
+          break;
+        }
         const failures = batch.map((t, i) => ({ t, result: results[i] })).filter(({ result }) => !result.passed);
         if (!failures.length) continue;
         const developer = r.tasks!.slice(0, index + 1 - batch.length).findLast(t => t.employee === 'developer' && t.modifiesCode);
@@ -179,6 +205,8 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
   }
   function startLeader(prompt: string) {
     const turn = ++leaderTurn;
+    const direct = p.replies.flatMap(reply => (reply.tasks ?? []).filter(t => t.messages?.length || t.direct || reply.direct).map(t => ({ employee: t.employee, instruction: t.direct || reply.direct === t.employee ? t.prompt : undefined, messages: t.messages, result: t.report })));
+    if (direct.length) prompt += `\n\n사용자가 직원에게 직접 한 지시와 결과:\n${JSON.stringify(direct)}`;
     leaderActive = true; employees.leader.status = 'running'; r.activity = planning ? '팀장이 계획을 준비하는 중' : '팀장이 결과를 보고하는 중'; publish();
     const permissions = access('leader', () => leaderActive && active() && turn === leaderTurn);
     try {
@@ -199,11 +227,26 @@ export function createFlow({ p, r, runner, snapshots, access, publish, invalidat
     } catch (e) { void finish(e instanceof Error ? e.message : '팀장을 시작하지 못했습니다.'); }
   }
   return {
-    start() { startLeader(r.prompt); },
+    start() { if (r.direct) { planning = false; void execute(); } else startLeader(r.prompt); },
+    direct(role: Role, text?: string, interrupt = false) {
+      const control = controls.get(role);
+      if (!control) {
+        if (text === undefined || !saving || !active() || ['queued', 'running', 'waiting'].includes(employees[role].status) || r.tasks!.some(t => t.employee === role && t.status === 'queued')) return false;
+        const added = task({ employee: role, title: text, prompt: text, modifiesCode: role === 'developer' });
+        added.direct = true; r.tasks!.push(added); employees[role].status = 'queued';
+        if (added.modifiesCode) { r.tasks!.push(addedTest()); if (!['running', 'waiting'].includes(employees.tester.status)) employees.tester.status = 'queued'; }
+        publish(); return true;
+      }
+      if (text === undefined) { control.interrupt(); return true; }
+      const t = r.tasks!.find(t => t.employee === role && ['running', 'waiting'].includes(t.status))!;
+      const id = randomUUID(); (t.messages ??= []).push({ id, text, status: 'delivered' });
+      if (interrupt) control.interrupt(text); else control.send(id, text);
+      publish(); return true;
+    },
     stop() {
       cancelled = true; leaderActive = false; handle?.stop(); for (const cancel of [...workers]) cancel();
-      for (const employee of Object.values(employees)) if (['queued', 'running', 'waiting'].includes(employee.status)) employee.status = 'failed';
-      for (const t of r.tasks ?? []) if (['queued', 'running', 'waiting'].includes(t.status)) t.status = 'failed';
+      for (const employee of Object.values(employees)) if (['queued', 'running', 'waiting'].includes(employee.status)) employee.status = 'stopped';
+      for (const t of r.tasks ?? []) if (['queued', 'running', 'waiting'].includes(t.status)) t.status = 'stopped';
       if (!saving) void finish();
     },
   };
